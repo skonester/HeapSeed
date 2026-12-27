@@ -1,6 +1,7 @@
 // Portions adapted from Tern (https://github.com/by-sonic/tern-torrent-client), Copyright (c) 2026 by-sonic, MIT License.
 const fs = require('fs')
 const path = require('path')
+const { CATEGORIES } = require('./downloads/categories')
 
 const APPEARANCES = ['system', 'light', 'dark']
 const ON_DONE_ACTIONS = ['nothing', 'mag_sound', 'mag_notification', 'system_notification', 'silent_notification']
@@ -16,8 +17,47 @@ const DEFAULT_SETTINGS = Object.freeze({
     seed_after_done: true,  // off: finished torrents are paused and their peers disconnected
     close_to_tray: false,
     launch_at_login: false,
-    auto_update: true
+    auto_update: true,
+    resume_on_startup: true,
+    clipboard_monitor: false,
+    // Everything below applies to direct downloads only, not torrents
+    max_concurrent: 3,
+    duplicate_policy: 'ask',
+    auto_categorize: false,
+    category_dirs: {},      // category -> folder; missing ones use a folder named after the category
+    http_limit_kb: 0,
+    schedule_enabled: false,
+    schedule_start: '00:00',
+    schedule_stop: '06:00',
+    schedule_days: [],      // 0 = Sunday; empty = every day
+    night_limit_kb: 0,      // 0 = no separate night limit
+    night_start: '23:00',
+    night_end: '07:00',
+    proxy_url: '',
+    max_retries: 5,
+    retry_delay_s: 3,
+    block_private_urls: true,
+    notify_download_done: true,
+    notify_download_failed: true
 })
+
+const DUPLICATE_POLICIES = ['ask', 'rename', 'replace']
+const INT_RANGES = {
+    down_limit_kb: [0, MAX_LIMIT_KB], up_limit_kb: [0, MAX_LIMIT_KB], seed_up_limit_kb: [0, MAX_LIMIT_KB],
+    http_limit_kb: [0, MAX_LIMIT_KB], night_limit_kb: [0, MAX_LIMIT_KB],
+    max_concurrent: [1, 10], max_retries: [0, 50], retry_delay_s: [1, 600]
+}
+const BOOLEANS = ['seed_after_done', 'close_to_tray', 'launch_at_login', 'auto_update', 'resume_on_startup', 'clipboard_monitor',
+    'auto_categorize', 'schedule_enabled', 'block_private_urls', 'notify_download_done', 'notify_download_failed']
+const TIMES = ['schedule_start', 'schedule_stop', 'night_start', 'night_end']
+
+/** scheme://host:port, or '' for no proxy; null when it is not usable. */
+function cleanProxy(value) {
+    if (typeof value !== 'string') return null
+    if (!value.trim()) return ''
+    const match = /^(https?|socks4|socks5):\/\/([a-z0-9.-]+|\[[0-9a-f:]+\]):(\d{1,5})\/?$/i.exec(value.trim())
+    return match && Number(match[3]) <= 65535 ? `${match[1].toLowerCase()}://${match[2]}:${match[3]}` : null
+}
 
 const clampInt = (value, min, max) => Math.min(max, Math.max(min, Math.floor(Number(value)) || 0))
 
@@ -34,12 +74,26 @@ function mergeSettings(base, patch) {
     if (typeof patch.download_path === 'string' && path.isAbsolute(patch.download_path)) {
         next.download_path = path.resolve(patch.download_path)
     }
-    for (const key of ['down_limit_kb', 'up_limit_kb', 'seed_up_limit_kb']) {
-        if (patch[key] !== undefined) next[key] = clampInt(patch[key], 0, MAX_LIMIT_KB)
+    for (const [key, [min, max]] of Object.entries(INT_RANGES)) {
+        if (patch[key] !== undefined) next[key] = clampInt(patch[key], min, max)
     }
-    for (const key of ['seed_after_done', 'close_to_tray', 'launch_at_login', 'auto_update']) {
+    for (const key of BOOLEANS) {
         if (typeof patch[key] === 'boolean') next[key] = patch[key]
     }
+    for (const key of TIMES) {
+        if (/^([01]\d|2[0-3]):[0-5]\d$/.test(patch[key])) next[key] = patch[key]
+    }
+    if (DUPLICATE_POLICIES.includes(patch.duplicate_policy)) next.duplicate_policy = patch.duplicate_policy
+    if (Array.isArray(patch.schedule_days)) {
+        next.schedule_days = [...new Set(patch.schedule_days)].filter((day) => Number.isInteger(day) && day >= 0 && day <= 6).sort()
+    }
+    if (patch.category_dirs && typeof patch.category_dirs === 'object') {
+        next.category_dirs = Object.fromEntries(CATEGORIES
+            .map((name) => [name, patch.category_dirs[name]])
+            .filter(([, dir]) => typeof dir === 'string' && path.isAbsolute(dir)))
+    }
+    const proxy = cleanProxy(patch.proxy_url)
+    if (proxy !== null) next.proxy_url = proxy
     return next
 }
 

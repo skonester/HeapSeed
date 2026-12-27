@@ -3,6 +3,9 @@
   import Search from '@lucide/svelte/icons/search';
   import Film from '@lucide/svelte/icons/film';
   import Activity from '@lucide/svelte/icons/activity';
+  import CloudDownload from '@lucide/svelte/icons/cloud-download';
+  import Layers from '@lucide/svelte/icons/layers';
+  import History from '@lucide/svelte/icons/history';
   import Plus from '@lucide/svelte/icons/plus';
   import FolderDown from '@lucide/svelte/icons/folder-down';
   import Settings from '@lucide/svelte/icons/settings';
@@ -12,6 +15,7 @@
     setview = (view) => {},
     transferStats = { count: 0, downloading: 0, seeding: 0 },
     videoVisible = false,
+    activeDownloads = 0,
     openAddModal = () => {},
     openDownloads = () => {},
     openSettings = () => {}
@@ -40,6 +44,28 @@
       <span class="nav-label">Transfers</span>
       <div class="active-indicator"></div>
     </button>
+
+    {#snippet item(view, label, title, Icon, badge)}
+      <button
+        type="button"
+        class="nav-rail-item"
+        class:active={activeView === view}
+        onclick={() => setview(view)}
+        {title}
+        aria-label={title}
+      >
+        <div class="nav-icon-container">
+          <Icon size={20} class="nav-icon" />
+          {#if badge > 0}<span class="nav-badge pulse">{badge}</span>{/if}
+        </div>
+        <span class="nav-label">{label}</span>
+        <div class="active-indicator"></div>
+      </button>
+    {/snippet}
+
+    {@render item('downloads', 'Downloads', 'Direct Downloads', CloudDownload, activeDownloads)}
+    {@render item('batch', 'Batch', 'Batch Download', Layers, 0)}
+    {@render item('history', 'History', 'Download History', History, 0)}
 
     <!-- Search / Discovery View -->
     <button
@@ -120,6 +146,7 @@
     <button
       type="button"
       class="nav-action-btn"
+      class:active={activeView === 'settings'}
       onclick={openSettings}
       title="Settings & Preferences"
       aria-label="Settings"
@@ -154,7 +181,20 @@
     width: 100%;
   }
 
+  .nav-rail-top {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+    padding-top: 6px;
+  }
+
+  .nav-rail-bottom {
+    padding-top: 10px;
+  }
+
   .nav-rail-item {
+    flex-shrink: 0;
     position: relative;
     width: 52px;
     height: 52px;
@@ -272,6 +312,19 @@
     color: var(--text);
     border-color: var(--border-hover);
     background: var(--surface-3);
+  }
+
+  .nav-action-btn.active {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  /* Seven items do not fit the smallest window at full size */
+  @media (max-height: 760px) {
+    .nav-rail-top { gap: 2px; }
+    .nav-rail-bottom { gap: 5px; }
+    .nav-rail-item { height: 45px; }
+    .nav-action-btn { height: 36px; }
   }
 
   .nav-action-btn.primary-glow {

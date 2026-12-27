@@ -35,12 +35,15 @@ A high-performance, open-source BitTorrent client engineered for real-time MP4 v
 
 ## Overview
 
-HeapSeed leverages sequential piece prioritization and optimized data piping to enable watching MP4 videos while they download. The integrated Plyr player hooks directly into the WebTorrent read stream, eliminating the need for a full download before playback begins.
+HeapSeed leverages sequential piece prioritization and optimized data piping to let you watch videos while they download. The built-in Video.js player reads directly from the WebTorrent stream, so there is no need to wait for the full download. HeapSeed also downloads ordinary files from web links.
 
 ## Key Features
 
 - **Sequential Piece Prioritization** -- Prioritizes metadata/moov atoms (beginning/end of MP4) followed by sequential blocks for continuous streaming
-- **Zero-Wait Playback** -- Integrated Plyr player hooks directly into the WebTorrent read stream
+- **Zero-Wait Playback** -- The Video.js player reads directly from the WebTorrent stream
+- **More Formats** -- MP4, MKV, WebM, TS, M2TS and FLV, including Dolby AC3 and E-AC3 sound. DTS sound and AVI files are not supported
+- **Direct Downloads** -- Download any web link with pause, resume, retries, speed limits, a schedule and history
+- **Batch Downloads** -- Paste or import a list of links, or find numbered files
 - **Backend Buffer Optimization** -- Reduced stuttering and memory overhead during high-bitrate playback
 - **Modern Svelte 5 Front-End** -- Clean, high-contrast dashboard optimized for real-time streaming management
 - **Cross-Platform Setup** -- Windows NSIS Installer, Portable executable, and Linux AppImage/DEB/RPM packages

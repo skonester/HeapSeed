@@ -8,7 +8,12 @@
   import TelemetryHub from './components/TelemetryHub.svelte';
   import AddTorrentModal from './components/AddTorrentModal.svelte';
   import Player from './components/Player.svelte';
-  import SettingsDialog from './components/SettingsDialog.svelte';
+  import DownloadsView from './components/DownloadsView.svelte';
+  import BatchView from './components/BatchView.svelte';
+  import HistoryView from './components/HistoryView.svelte';
+  import SettingsView from './components/SettingsView.svelte';
+  import DuplicateDialog from './components/DuplicateDialog.svelte';
+  import { classify } from '../downloads/inputs.js';
   import RemoveDialog from './components/RemoveDialog.svelte';
   import FilePicker from './components/FilePicker.svelte';
 
@@ -54,7 +59,8 @@
   let isDarkMode = $state(true);
   let videoVisible = $state(false);
   let activeStream = $state.raw(null);
-  let settingsOpen = $state(false);
+  let downloads = $state.raw({ tasks: [], waitingForSchedule: false });
+  let duplicateUrls = $state.raw([]);
   let removeRequest = $state([]);
   let pickQueue = $state([]);
   let activeView = $state('transfers');
@@ -91,6 +97,13 @@
     return getTransferStats(activeTorrents);
   });
 
+  const activeDownloads = $derived(downloads.tasks.filter((task) => task.status === 'downloading').length);
+  // Bandwidth figures cover torrents and direct downloads together
+  const networkStats = $derived({
+    ...transferStats,
+    downSpeed: transferStats.downSpeed + downloads.tasks.reduce((sum, task) => sum + task.speed, 0)
+  });
+
   function getApi() {
     return window.api || {};
   }
@@ -121,7 +134,7 @@
 
   function handleShortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    if (settingsOpen || addModalOpen || removeRequest.length || currentPick) return;
+    if (duplicateUrls.length || addModalOpen || removeRequest.length || currentPick) return;
     const key = event.key.toLowerCase();
     if (key === 'k') {
       event.preventDefault();
@@ -223,8 +236,8 @@
     const input = query.trim();
     if (!input) return;
 
-    if (input.startsWith('magnet:') || (/^https?:\/\//i.test(input) && input.toLowerCase().includes('.torrent')) || /^[0-9a-fA-F]{40}$/.test(input)) {
-      initiatePayload(input);
+    if (classify(input)) {
+      addInputs([input]);
       query = '';
       return;
     }
@@ -297,8 +310,7 @@
   }
 
   function openSettings() {
-    settingsOpen = true;
-    showCommandMenu = false;
+    setview('settings');
   }
 
   function closeRemove(result) {
@@ -330,6 +342,32 @@
       focusSearch();
     } catch {
       showToast('Unable to read the clipboard.', 'error');
+    }
+  }
+
+  /** Unwrap { ok, value } from the downloads API, showing any error. */
+  async function call(promise) {
+    const result = await promise;
+    if (result?.ok) return result.value;
+    showToast(result?.error || 'Something went wrong.', 'error');
+    return undefined;
+  }
+
+  function addInputs(values) {
+    values.filter((value) => classify(value) === 'torrent').forEach(initiatePayload);
+    const links = values.filter((value) => classify(value) === 'download');
+    if (links.length) addDownloads(links);
+  }
+
+  async function addDownloads(urls, policy) {
+    const result = await call(getApi().downloads.add($state.snapshot(urls), policy));
+    if (!result) return;
+    duplicateUrls = result.duplicates;
+    if (result.added) {
+      setview('downloads');
+      showToast(result.added === 1 ? 'Download added.' : `${result.added} downloads added.`, 'success');
+    } else if (!result.duplicates.length) {
+      showToast('Nothing new to download.');
     }
   }
 
@@ -504,11 +542,18 @@
     });
 
     api.onOpenSettings?.(() => {
-      settingsOpen = true;
+      setview('settings');
     });
 
     api.onConfirmRemove?.((torrents) => {
       removeRequest = Array.isArray(torrents) ? torrents : [];
+    });
+
+    api.onDownloads?.((snapshot) => { downloads = snapshot; });
+    api.downloads?.list().then((result) => { if (result.ok) downloads = result.value; });
+
+    api.onClipboardLink?.(() => {
+      if (!addModalOpen && !duplicateUrls.length && !removeRequest.length && !currentPick) openAddModal();
     });
 
     api.onPickFiles?.((request) => {
@@ -516,8 +561,8 @@
     });
 
     const sampleBandwidth = setInterval(() => {
-      downSpeedHistory = [...downSpeedHistory.slice(-(MAX_HISTORY_POINTS - 1)), transferStats.downSpeed];
-      upSpeedHistory = [...upSpeedHistory.slice(-(MAX_HISTORY_POINTS - 1)), transferStats.upSpeed];
+      downSpeedHistory = [...downSpeedHistory.slice(-(MAX_HISTORY_POINTS - 1)), networkStats.downSpeed];
+      upSpeedHistory = [...upSpeedHistory.slice(-(MAX_HISTORY_POINTS - 1)), networkStats.upSpeed];
     }, 1000);
 
     return () => {
@@ -535,7 +580,7 @@
 
 <div class="app-shell" data-theme={effectiveTheme}>
   <Topbar
-    {transferStats}
+    transferStats={networkStats}
     {themeMode}
     {setTheme}
     {themeModes}
@@ -558,6 +603,7 @@
       {setview}
       {transferStats}
       {videoVisible}
+      {activeDownloads}
       {openAddModal}
       {openDownloads}
       {openSettings}
@@ -622,10 +668,30 @@
         />
       </div>
 
+      <div class="view-panel" hidden={activeView !== 'downloads'}>
+        <DownloadsView {downloads} {call} {getApi} {openAddModal} {formatDataSize} {openDownloads} />
+      </div>
+
+      <div class="view-panel" hidden={activeView !== 'batch'}>
+        <BatchView {call} {getApi} {addInputs} {formatDataSize} />
+      </div>
+
+      <div class="view-panel" hidden={activeView !== 'history'}>
+        {#if activeView === 'history'}
+          <HistoryView {call} {getApi} {addDownloads} {formatDataSize} />
+        {/if}
+      </div>
+
+      <div class="view-panel" hidden={activeView !== 'settings'}>
+        {#if activeView === 'settings'}
+          <SettingsView {getApi} {showToast} />
+        {/if}
+      </div>
+
       <div class="view-panel" hidden={activeView !== 'telemetry'}>
         {#if activeView === 'telemetry'}
         <TelemetryHub
-          {transferStats}
+          transferStats={networkStats}
           {activeTorrents}
           {selectedTorrent}
           {formatDataSize}
@@ -641,10 +707,10 @@
   <AddTorrentModal
     open={addModalOpen}
     onclose={() => addModalOpen = false}
-    onadd={initiatePayload}
+    onadd={addInputs}
     readClipboard={() => getApi().readClipboard?.() || ''}
   />
-  <SettingsDialog open={settingsOpen} onclose={() => settingsOpen = false} {getApi} />
+  <DuplicateDialog urls={duplicateUrls} onclose={() => duplicateUrls = []} onchoose={(policy) => { const urls = duplicateUrls; duplicateUrls = []; addDownloads(urls, policy); }} />
   <RemoveDialog torrents={removeRequest} {platform} onclose={closeRemove} {getApi} />
   <FilePicker request={currentPick} onclose={closePick} {getApi} {formatDataSize} />
   <Toast message={toastMessage} type={toastType} visible={!!toastMessage} onclose={() => toastMessage = ''} />

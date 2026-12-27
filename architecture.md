@@ -15,7 +15,7 @@ HeapSeed is a desktop BitTorrent client built with **Electron**, **Svelte 5**, a
 │  +----------------------+    +----------------------------+│
 │  |  Electron Main       |    |  Svelte Renderer           ││
 │  |  Process (Node.js)   |──▶ |  (Vite + Svelte 5)         ││
-│  |  ├─ IPC Communication├─▶ │  ├─ Plyr Player            ││
+│  |  ├─ IPC Communication├─▶ │  ├─ Video.js Player        ││
 │  |  │  ├─ Torrent Engine││  │  ├─ Sequential Prioritization││
 │  |  │  └─ Window Mgmt   ││  │  └─ Dashboard UI          ││
 │  +----------------------+    +----------------------------+│
@@ -32,7 +32,7 @@ HeapSeed is a desktop BitTorrent client built with **Electron**, **Svelte 5**, a
 
 ## Component Breakdown
 
-### 1. Electron Main Process (`src/main.js`)
+### 1. Electron Main Process (`src/app.js`)
 
 **Role:** Backend logic, IPC communication, window management
 
@@ -49,22 +49,6 @@ HeapSeed is a desktop BitTorrent client built with **Electron**, **Svelte 5**, a
 - Window creation and event handling
 - Error handling (unhandledRejection, uncaughtException)
 
-### 2. Renderer Process (`src/renderer.js`)
-
-**Role:** Svelte UI orchestration, Plyr player integration
-
-- **Svelte 5 integration** – Reactive UI updates
-- **Plyr player** – Integrated media player for video playback
-- **Size formatting** – `formatDataSize()` for human-readable bytes
-- **Time calculation** – `calculateTimeRemaining()` for download progress
-- **State management** – `pendingTorrents`, `renderScheduled`, `plyrInstance`
-
-**Key Features:**
-- Plyr player configuration with play, progress, volume controls
-- Torrent list rendering and management
-- Video container handling
-- Search box and message display logic
-
 ### 3. Svelte Frontend (`src/svelte/`)
 
 **Role:** Modern, responsive UI component library
@@ -74,7 +58,8 @@ HeapSeed is a desktop BitTorrent client built with **Electron**, **Svelte 5**, a
 src/svelte/
 ├── App.svelte          ← Main application component
 ├── components/
-│   ├── Player.svelte   ← Plyr video player component
+│   ├── Player.svelte   ← Video.js player
+│   ├── DownloadsView, BatchView, HistoryView, SettingsView
 │   ├── SearchPane.svelte ← Torrent search interface
 │   ├── Sidebar.svelte  ← Navigation sidebar
 │   └── Topbar.svelte   ← Application topbar
@@ -89,6 +74,17 @@ src/svelte/
 - Source selection (YTS, Nyaa, LimeTorrents, TorrentDownloads)
 - Theme modes (system, light, dark)
 - BYTE constant definitions for data size formatting
+
+### Direct downloads (`src/downloads/`)
+
+- `index.js` connects the queue to Electron: network session, IPC, notifications, `Downloads.json` and `DownloadHistory.json`
+- `queue.js` holds tasks, concurrency, retries and saving; `attempt.js` and `transport.js` fetch and resume one file
+- `batch.js`, `schedule.js`, `limiter.js`, `addressPolicy.js`, `filenames.js`, `categories.js` and `inputs.js` do one job each
+
+### Video playback
+
+- `src/streamServer.js` serves the torrent file on `localhost`
+- `src/svelte/player/playback.js` picks a route: native `<video>`, `remux.js` (mediabunny and WASM, for TS and Dolby sound) or mpegts.js (FLV)
 
 ### 4. WebTorrent Engine
 
@@ -122,7 +118,7 @@ npm run build:linux      → electron-builder --linux (AppImage, DEB, RPM)
 1. **User initiates search** → Renderer sends IPC to Main
 2. **Main process** → WebTorrent client starts download with sequential prioritization
 3. **Pieces received** → Main process streams data via IPC to Renderer
-4. **Plyr player** → Consumes streaming data for immediate playback
+4. **Video.js player** → Consumes streaming data for immediate playback
 5. **User watches** → Video plays while download continues in background
 
 ---
@@ -151,5 +147,5 @@ npm run build        # Build installers (Windows + Linux)
 1. **Electron + Svelte 5** – Modern stack with reactive UI and native desktop capabilities
 2. **Sequential prioritization** – Core differentiator enabling real-time MP4 previewing
 3. **IPC separation** – Main process handles backend, renderer handles UI
-4. **Plyr player integration** – Lightweight, accessible media player
+4. **Video.js 10** – Controls over one `<video>` element, whichever playback route is used
 5. **Cross-platform builds** – Single codebase, multiple installer formats

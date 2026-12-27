@@ -9,6 +9,8 @@ const { trashTorrentFiles } = require('./removal')
 const { parseLaunchArgs } = require('./launchArgs')
 const { videoType } = require('./media')
 const { createStreamServer } = require('./streamServer')
+const { startDownloads } = require('./downloads')
+const { classify } = require('./downloads/inputs')
 const { defaultSelection, normalizeSelection, isPartial, selectionProgress } = require('./selection')
 const { pauseTorrent, resumeTorrent } = require('./pause')
 const tray = require('./tray')
@@ -17,14 +19,14 @@ const association = require('./association')
 const sintel = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Fexplodie.org%3A6969&tr=udp%3A%2F%2Ftracker.coppersurfer.tk%3A6969&tr=udp%3A%2F%2Ftracker.empire-js.us%3A1337&tr=udp%3A%2F%2Ftracker.leechers-paradise.org%3A6969&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.fastcast.nz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
 const sampleItems = [sintel]
 
-const build_date = '2026.5.19'
+const build_date = '2026.12.27'
 
 // Hardened Process Guard
 process.on('unhandledRejection', (reason) => console.log('[System] Swallowed Unhandled Rejection:', reason?.message || reason));
 process.on('uncaughtException', (err) => console.log('[System] Swallowed Uncaught Exception:', err?.message || err));
 
 // Global State Registry
-let webTorrentClient, moveToTrash, autoUpdater
+let webTorrentClient, moveToTrash, autoUpdater, downloads
 let mainWindow
 let interval
 let settings
@@ -127,6 +129,13 @@ app.whenReady().then(() => Promise.all([import('webtorrent'), import('trash')]))
     }
 
     applySettings()
+    downloads = startDownloads({
+        userFile, sendToWindow,
+        moveToTrash: (paths) => moveToTrash(paths, { glob: false }),
+        getSettings: () => settings,
+        getWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+        addTorrentFile: (buffer) => { addTorrent(buffer); sendToWindow('adding-torrent') }
+    })
     createAppMenu()
     syncTray()
     if (!(startHidden && tray.hasTray())) createMainWindow()
@@ -275,7 +284,7 @@ function createMainWindow() {
     mainWindow.on('close', (e) => {
         // Closing to the tray is not quitting, so unfinished downloads keep going
         const willQuit = isQuitting || !(settings['close_to_tray'] && tray.hasTray())
-        let okayToClose = true
+        let okayToClose = !(willQuit && downloads?.isBusy())
         for (let torrent of (willQuit ? webTorrentClient?.torrents || [] : [])) {
             if (!isComplete(torrent) && torrent.name && fs.existsSync(path.join(torrent.path, torrent.name))) {
                 okayToClose = false
@@ -356,6 +365,8 @@ function applySettings(previous = {}) {
         sendToWindow('platform', process.platform, nativeTheme.shouldUseDarkColors, nativeTheme.themeSource)
     }
     applyThrottle()
+    downloads?.applySettings(previous)
+    applyClipboardMonitor()
     if (settings['launch_at_login'] !== previous['launch_at_login']) applyLoginItem()
     if (settings['close_to_tray'] !== previous['close_to_tray'] && previous['close_to_tray'] !== undefined) syncTray()
     if (settings['seed_after_done'] !== previous['seed_after_done'] && previous['seed_after_done'] !== undefined) {
@@ -370,6 +381,24 @@ function applyThrottle() {
     if (!webTorrentClient) return
     webTorrentClient.throttleDownload(limitToRate(settings['down_limit_kb']))
     webTorrentClient.throttleUpload(uploadRate(settings, activity))
+}
+
+/** Offer links copied in other apps. Nothing is added until the user confirms. */
+let clipboardTimer = null
+let lastClip = null
+function applyClipboardMonitor() {
+    if (!settings['clipboard_monitor']) {
+        clearInterval(clipboardTimer)
+        clipboardTimer = lastClip = null
+        return
+    }
+    clipboardTimer ??= setInterval(async () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return
+        const text = (await Promise.resolve(clipboard.readText()).catch(() => '') || '').trim()
+        const isNew = lastClip !== null && text !== lastClip
+        lastClip = text
+        if (isNew && !mainWindow?.isDestroyed() && !mainWindow?.isFocused() && classify(text)) sendToWindow('clipboard-link')
+    }, 1500)
 }
 
 function applyLoginItem() {
@@ -394,6 +423,7 @@ function syncTray() {
 
 ipcMain.handle('settings:get', () => ({
     settings,
+    version: app.getVersion(),
     platform: process.platform,
     canSetDefault: process.platform === 'win32',
     canLaunchAtLogin: app.isPackaged && ['win32', 'darwin'].includes(process.platform)
@@ -407,6 +437,15 @@ ipcMain.handle('settings:pick-folder', async () => {
         properties: ['createDirectory', 'openDirectory']
     })
     return canceled || filePaths.length === 0 ? null : filePaths[0]
+})
+
+ipcMain.handle('updates:check', async () => {
+    if (!app.isPackaged || !autoUpdater) return 'Updates can only be checked in the installed app.'
+    const result = await autoUpdater.checkForUpdatesAndNotify()
+    const version = result?.updateInfo?.version
+    return version && result.isUpdateAvailable !== false && version !== app.getVersion()
+        ? `Version ${version} is available and is being downloaded.`
+        : 'You have the latest version.'
 })
 
 ipcMain.handle('handler:register', () => association.registerAsHandler())
@@ -566,6 +605,16 @@ ipcMain.on('add-torrent', async (e, rawId) => {
     try {
         let torrentId = rawId ? rawId.trim() : '';
         if (!webTorrentClient || !torrentId) return;
+        const kind = classify(torrentId)
+        if (!kind) {
+            sendToWindow('torrent-error', null, 'This is not a link HeapSeed can open.')
+            return
+        }
+        // The queue hands the file back to the torrent engine if it turns out to be a .torrent
+        if (kind === 'download') {
+            await downloads.add([torrentId], 'skip')
+            return
+        }
 
         console.log('[IPC] Adding:', torrentId);
         if (mainWindow) mainWindow.webContents.send('adding-torrent');
@@ -577,6 +626,7 @@ ipcMain.on('add-torrent', async (e, rawId) => {
                 const response = await axios.get(torrentId, { 
                     responseType: 'arraybuffer', 
                     timeout: 15000,
+                    maxContentLength: 10 * 1024 * 1024,
                     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
                 });
                 torrentId = Buffer.from(response.data); 
@@ -770,15 +820,16 @@ function finish() {
     isFinishing = true
     isQuitting = true
     if (interval) clearInterval(interval)
+    clearInterval(clipboardTimer)
     persistSession()
     tray.destroyTray()
 
-    const destroyResult = webTorrentClient?.destroy();
-    if (destroyResult && typeof destroyResult.then === 'function') {
-        destroyResult.then(() => app.quit()).catch(() => app.quit());
-    } else {
-        app.quit();
-    }
+    // Unfinished downloads close their files first, so they can continue next time
+    Promise.resolve(downloads?.shutdown())
+        .catch((err) => console.log('[Downloads] Shutdown failed:', err?.message || err))
+        .then(() => webTorrentClient?.destroy())
+        .catch(() => {})
+        .then(() => app.quit())
 }
 
 function serializeTorrent(torrent) {
@@ -1038,6 +1089,7 @@ function setDownloadFolder(menuItem, browserWindow, event) {
 }
 
 function startAllTransfers(menuItem, browserWindow, event) {
+    downloads?.resumeAll()
     webTorrentClient.torrents.forEach((torrent) => {
         if (Boolean(torrent.name) === false) return
         if (fs.existsSync(path.join(torrent.path, torrent.name)) === false) {
@@ -1059,6 +1111,7 @@ function restartTorrent(torrent) {
 }
 
 function stopAllTransfers(menuItem, browserWindow, event) {
+    downloads?.pauseAll()
     webTorrentClient.torrents.forEach((torrent) => pauseTorrent(torrent))
 }
 

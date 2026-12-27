@@ -3,7 +3,7 @@
 The app uses Electron 45.3.2 (Chromium 156.0.8078.100, bundled Node 24.22.2),
 electron-builder 26.18.0, Vite 8.3.8, Svelte 5.57.3, and its Vite plugin 7.3.1.
 CI installs with `npm ci` on Node 24 and builds Windows and Linux packages.
-The manifest and lockfile identify HeapSeed as 1.2.5.
+The manifest and lockfile identify HeapSeed as 1.3.0.
 
 The platform build jobs use `--publish never` and upload their packages as
 workflow artifacts. A single publishing job waits for both builds, downloads
@@ -81,8 +81,9 @@ The production dependency audit is clean. Two low-severity development findings
 remain in the Svelte plugin's deepmerge dependency (GHSA-gcqx-w48m-w2h4), for
 which no patched release exists. The plugin merges local build configuration;
 this package is excluded from shipped production dependencies. Recheck when
-upgrading the Svelte plugin. Plyr 3.8.5 receives security maintenance only;
-a migration to another player is a separate UI change.
+upgrading the Svelte plugin. The player is
+Video.js 10 (`@videojs/html`) with mpegts.js and mediabunny, bundled into the
+renderer.
 
 ## Validation
 

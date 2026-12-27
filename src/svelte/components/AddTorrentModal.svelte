@@ -1,5 +1,6 @@
 <script>
   import Modal from './Modal.svelte';
+  import { classify } from '../../downloads/inputs.js';
 
   let {
     open = false,
@@ -23,7 +24,7 @@
     (async () => {
       try {
         const clip = (await readClipboard() || '').trim();
-        if (!cancelled && inputRevision === revision && isTorrentIdentifier(clip)) inputUri = clip;
+        if (!cancelled && inputRevision === revision && classify(clip)) inputUri = clip;
       } catch { /* Auto-fill is optional. */ }
     })();
     return () => { cancelled = true; };
@@ -42,36 +43,29 @@
     }
   }
 
-  function isTorrentIdentifier(value) {
-    return value.startsWith('magnet:?xt=urn:btih:') ||
-      (/^https?:\/\//i.test(value) && value.toLowerCase().includes('.torrent')) ||
-      /^[0-9a-fA-F]{40}$/.test(value);
-  }
-
   function submit() {
-    const val = inputUri.trim();
-    if (!val) {
-      validationError = 'Please enter a magnet link, info hash, or torrent URL.';
+    const values = inputUri.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!values.length) {
+      validationError = 'Enter a file link, magnet link, .torrent link or info hash.';
       return;
     }
 
-    const isValid = isTorrentIdentifier(val);
-
-    if (!isValid) {
-      validationError = 'Unrecognized format. Must be a magnet: URI, .torrent URL, or 40-character info hash.';
+    const unknown = values.find((value) => !classify(value));
+    if (unknown) {
+      validationError = `Not a link HeapSeed can open: ${unknown.slice(0, 80)}`;
       return;
     }
 
-    onadd(val);
+    onadd(values);
     inputUri = '';
     onclose();
   }
 </script>
 
-<Modal {open} title="Add New Transfer Payload" onclose={onclose} wide>
+<Modal {open} title="Add a Download or Torrent" onclose={onclose} wide>
   <div class="add-modal-body">
     <p class="modal-description">
-      Paste a BitTorrent <code>magnet:</code> link, direct HTTP/HTTPS <code>.torrent</code> link, or a raw 40-character hexadecimal info hash to begin immediate streaming.
+      Paste any file link, a <code>magnet:</code> link, a <code>.torrent</code> link or an info hash. Put each link on its own line.
     </p>
 
     <div class="input-container">
@@ -79,7 +73,7 @@
         <textarea
           bind:value={inputUri}
           oninput={() => { inputRevision += 1; }}
-          placeholder="magnet:?xt=urn:btih:... or https://example.com/file.torrent"
+          placeholder="https://example.com/file.zip or magnet:?xt=urn:btih:..."
           rows="4"
           class="payload-textarea"
           onkeydown={(e) => {
@@ -114,7 +108,7 @@
     <button class="secondary-btn small" type="button" onclick={onclose}>Cancel</button>
     <button class="primary-btn small" type="button" onclick={submit}>
       <svg class="icon-inline" viewBox="0 0 24 24" style="margin-right: 4px;"><path fill="currentColor" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-      Add & Connect Swarm
+      Add
     </button>
   {/snippet}
 </Modal>

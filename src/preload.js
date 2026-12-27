@@ -1,6 +1,13 @@
 // src/preload.js
 const { contextBridge, ipcRenderer } = require('electron');
 
+/** Listen for a message from the app; the returned function stops listening. */
+const listen = (channel) => (cb) => {
+  const listener = (e, value) => cb(value);
+  ipcRenderer.on(channel, listener);
+  return () => { ipcRenderer.removeListener(channel, listener); };
+};
+
 contextBridge.exposeInMainWorld('api', {
   // --- SEARCH ENGINE SUPPORT ---
   // We use invoke here because searching is an asynchronous request-response pattern
@@ -29,6 +36,24 @@ contextBridge.exposeInMainWorld('api', {
   cancelPick: (infoHash) => ipcRenderer.invoke('torrent:cancel-pick', infoHash),
   removeTorrents: (infoHashes, options) => ipcRenderer.invoke('torrent:remove', infoHashes, options),
 
+  // --- DIRECT DOWNLOADS ---
+  // Every call resolves to { ok, value } or { ok: false, error }
+  downloads: Object.fromEntries(
+    ['add', 'list', 'pause', 'resume', 'move', 'pause-all', 'resume-all', 'clear-finished', 'remove', 'open', 'show']
+      .map((name) => [name, (...args) => ipcRenderer.invoke(`downloads:${name}`, ...args)])
+  ),
+  history: Object.fromEntries(
+    ['list', 'remove', 'clear'].map((name) => [name, (...args) => ipcRenderer.invoke(`history:${name}`, ...args)])
+  ),
+  batch: Object.fromEntries(
+    ['parse', 'import', 'scan', 'cancel-scan'].map((name) => [name, (...args) => ipcRenderer.invoke(`batch:${name}`, ...args)])
+  ),
+  onDownloads: listen('downloads:update'),
+  onHistory: listen('history:update'),
+  onScanProgress: listen('batch:progress'),
+  onClipboardLink: (cb) => ipcRenderer.on('clipboard-link', () => cb()),
+  checkForUpdates: () => ipcRenderer.invoke('updates:check'),
+
   readClipboard: () => ipcRenderer.invoke('clipboard:read-text'),
 
   // --- EVENT LISTENERS ---
@@ -42,7 +67,7 @@ contextBridge.exposeInMainWorld('api', {
   onPauseTorrent: (cb) => ipcRenderer.on('pause-torrent', (e, infoHash) => cb(infoHash)),
   onResumeTorrent: (cb) => ipcRenderer.on('resume-torrent', (e, infoHash) => cb(infoHash)),
   onTorrentDone: (cb) => ipcRenderer.on('torrent-done', (e, infoHash, length) => cb({ infoHash, length })),
-  onSettings: (cb) => ipcRenderer.on('settings', (e, settings) => cb(settings)),
+  onSettings: listen('settings'),
   onOpenSettings: (cb) => ipcRenderer.on('open-settings', () => cb()),
   onPickFiles: (cb) => ipcRenderer.on('pick-files', (e, payload) => cb(payload)),
   onConfirmRemove: (cb) => ipcRenderer.on('confirm-remove', (e, torrents) => cb(torrents))
