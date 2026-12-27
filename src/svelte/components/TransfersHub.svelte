@@ -1,4 +1,6 @@
 <script>
+  import { PaneGroup, Pane, PaneResizer } from 'paneforge';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import PieceVisualizer from './PieceVisualizer.svelte';
 
   let {
@@ -20,48 +22,73 @@
 
   let filterTab = $state('all'); // 'all' | 'downloading' | 'seeding' | 'completed' | 'paused'
   let filterText = $state('');
+  let paneGroup = $state();
 
-  const filteredTorrents = $derived.by(() => {
-    let list = activeTorrents;
-    if (filterTab === 'downloading') {
-      list = list.filter((t) => !t.paused && !t.done);
-    } else if (filterTab === 'seeding') {
-      list = list.filter((t) => !t.paused && t.done);
-    } else if (filterTab === 'completed') {
-      list = list.filter((t) => t.done);
-    } else if (filterTab === 'paused') {
-      list = list.filter((t) => t.paused);
-    }
+  function resetLayout() {
+    paneGroup?.setLayout([68, 32]);
+  }
 
-    if (filterText.trim()) {
-      const q = filterText.toLowerCase();
-      list = list.filter((t) => (t.name || '').toLowerCase().includes(q) || (t.infoHash || '').toLowerCase().includes(q));
+  // Completed transfers include paused downloads as well as active seeds.
+  const tabCounts = $derived.by(() => {
+    let all = activeTorrents.length;
+    let downloading = 0;
+    let seeding = 0;
+    let completed = 0;
+    let paused = 0;
+
+    for (let i = 0; i < all; i++) {
+      const t = activeTorrents[i];
+      if (t.done) completed++;
+      if (t.paused) {
+        paused++;
+      } else if (t.done) {
+        seeding++;
+      } else {
+        downloading++;
+      }
     }
-    return list;
+    return { all, downloading, seeding, completed, paused };
   });
 
-  const tabCounts = $derived.by(() => {
-    return {
-      all: activeTorrents.length,
-      downloading: activeTorrents.filter((t) => !t.paused && !t.done).length,
-      seeding: activeTorrents.filter((t) => !t.paused && t.done).length,
-      completed: activeTorrents.filter((t) => t.done).length,
-      paused: activeTorrents.filter((t) => t.paused).length
-    };
+  // Optimized filtered list
+  const filteredTorrents = $derived.by(() => {
+    const list = activeTorrents;
+    const tab = filterTab;
+    const q = filterText.trim().toLowerCase();
+
+    const result = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (tab === 'downloading' && (t.paused || t.done)) continue;
+      if (tab === 'seeding' && (t.paused || !t.done)) continue;
+      if (tab === 'completed' && !t.done) continue;
+      if (tab === 'paused' && !t.paused) continue;
+
+      if (q && !(t.name || '').toLowerCase().includes(q) && !(t.infoHash || '').toLowerCase().includes(q)) {
+        continue;
+      }
+      result.push(t);
+    }
+    return result;
   });
 
   function selectTorrent(torrent) {
     selectedInfoHash = torrent.infoHash;
   }
-
-  function getFileIcon(type) {
-    return type || 'video';
-  }
 </script>
 
 <div class="transfers-layout">
-  <!-- Main Transfers Area -->
-  <section class="transfers-main-panel glass-panel">
+  <PaneGroup
+    bind:this={paneGroup}
+    id="transfer-workspace"
+    autoSaveId="heapseed-transfers-v1"
+    direction="horizontal"
+    keyboardResizeBy={5}
+    class="transfers-panegroup"
+  >
+    <Pane id="transfer-list" order={1} defaultSize={68} minSize={35} class="transfers-pane-main">
+      <!-- Main Transfers Area -->
+      <section class="transfers-main-panel glass-panel">
     <!-- Filter Bar & Toolbar -->
     <div class="transfers-toolbar">
       <!-- Filter Tabs -->
@@ -105,6 +132,9 @@
 
       <!-- Search Filter & Quick Actions -->
       <div class="toolbar-actions">
+        <button class="action-btn layout-reset" type="button" onclick={resetLayout} title="Reset panel widths" aria-label="Reset panel widths">
+          <RotateCcw size={13} aria-hidden="true" />
+        </button>
         <div class="search-filter-box">
           <svg class="search-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5l-1.5 1.5l-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16A6.5 6.5 0 0 1 3 9.5A6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14S14 12 14 9.5S12 5 9.5 5Z"/></svg>
           <input 
@@ -288,9 +318,20 @@
       {/if}
     </div>
   </section>
+  </Pane>
 
-  <!-- Side Inspector Drawer for Selected Torrent -->
-  <aside class="inspector-panel glass-panel">
+  <PaneResizer
+    class="pane-resizer"
+    aria-label="Resize transfer list and inspector"
+    title="Drag or use Left/Right arrow keys to resize. Double-click to reset."
+    ondblclick={resetLayout}
+  >
+    <div class="resizer-handle"></div>
+  </PaneResizer>
+
+  <Pane id="transfer-inspector" order={2} defaultSize={32} minSize={20} maxSize={55} class="transfers-pane-inspector">
+    <!-- Side Inspector Drawer for Selected Torrent -->
+    <aside class="inspector-panel glass-panel">
     <div class="inspector-header">
       <h2 class="inspector-title">Transfer Inspector</h2>
       {#if selectedTorrent}
@@ -374,11 +415,13 @@
       </div>
     {:else}
       <div class="inspector-empty">
-        <svg viewBox="0 0 24 24" class="empty-icon"><path fill="currentColor" d="M12 2C6.47 2 2 6.47 2 12s4.47 10 10 10s10-4.47 10-10S17.53 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
+        <svg viewBox="0 0 24 24" class="empty-icon"><path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10-4.48 10-10S17.53 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
         <p>Select any transfer from the list to inspect live sequential swarm pieces and metadata properties.</p>
       </div>
     {/if}
-  </aside>
+    </aside>
+  </Pane>
+</PaneGroup>
 </div>
 
 <style>
@@ -388,6 +431,14 @@
     width: 100%;
     overflow: hidden;
     gap: 1px;
+  }
+
+  @media (max-width: 1000px) {
+    .layout-reset,
+    .transfers-layout :global(.transfers-pane-inspector),
+    .transfers-layout :global(.pane-resizer) {
+      display: none;
+    }
   }
 
   /* Main Panel */
@@ -564,19 +615,21 @@
     gap: 10px;
   }
 
-  /* Transfer Card */
+  /* Transfer Card - Optimized with content-visibility */
   .transfer-card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
     padding: 14px 16px;
     cursor: pointer;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
     display: flex;
     flex-direction: column;
     gap: 10px;
     position: relative;
     outline: none;
+    content-visibility: auto;
+    contain-intrinsic-size: 0 110px;
   }
 
   .transfer-card:hover {
@@ -683,7 +736,7 @@
     border-radius: 4px;
     background: linear-gradient(90deg, #00f2fe 0%, #4facfe 100%);
     box-shadow: 0 0 10px rgba(0, 242, 254, 0.5);
-    transition: width 0.3s ease;
+    transition: width 0.25s linear;
   }
 
   .progress-buffer-head {
@@ -843,14 +896,70 @@
 
   /* Inspector Panel */
   .inspector-panel {
-    width: 340px;
+    width: 100%;
     height: 100%;
     background: var(--surface);
     display: flex;
     flex-direction: column;
-    flex-shrink: 0;
     overflow-y: auto;
     backdrop-filter: blur(20px);
+    contain: layout style;
+  }
+
+  :global(.transfers-panegroup) {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  :global(.transfers-pane-main) {
+    height: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  :global(.transfers-pane-inspector) {
+    height: 100%;
+    overflow: hidden;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+  }
+
+  :global(.pane-resizer) {
+    width: 6px;
+    background: transparent;
+    cursor: col-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    z-index: 10;
+    transition: background 0.15s ease;
+  }
+
+  :global(.pane-resizer:hover),
+  :global(.pane-resizer:focus-visible),
+  :global(.pane-resizer[data-active]) {
+    background: rgba(0, 242, 254, 0.2);
+  }
+
+  :global(.pane-resizer:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  :global(.resizer-handle) {
+    width: 2px;
+    height: 28px;
+    border-radius: 2px;
+    background: var(--border-hover);
+    transition: background 0.15s ease, height 0.15s ease;
+  }
+
+  :global(.pane-resizer:hover .resizer-handle) {
+    background: var(--accent);
+    height: 38px;
   }
 
   .inspector-header {
@@ -1034,11 +1143,5 @@
     font-size: 12.5px;
     line-height: 1.5;
     margin: 0;
-  }
-
-  @media (max-width: 1000px) {
-    .inspector-panel {
-      display: none;
-    }
   }
 </style>

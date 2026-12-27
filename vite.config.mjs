@@ -9,7 +9,11 @@ export default defineConfig({
   base: './',
   root: path.resolve(__dirname, 'src/svelte'),
   publicDir: false,
-  plugins: [svelte()],
+  plugins: [
+    svelte({
+      configFile: path.resolve(__dirname, 'svelte.config.mjs')
+    })
+  ],
   build: {
     outDir: path.resolve(__dirname, 'src/view'),
     emptyOutDir: false,

@@ -11,36 +11,30 @@
   const totalBlocks = 64;
   const downloadedBlocks = $derived(Math.round(Math.max(0, Math.min(1, progress)) * totalBlocks));
 
-  // Determine piece status for each block in the visualizer
+  // High-performance single-pass piece status generation (zero intermediate object allocations)
   const blocks = $derived.by(() => {
-    const list = [];
+    const list = new Array(totalBlocks);
     const isVideo = fileType === 'video';
+    const dl = downloadedBlocks;
+    const bufEnd = dl + 4;
     
     for (let i = 0; i < totalBlocks; i++) {
-      let state = 'pending'; // 'pending' | 'downloaded' | 'moov' | 'buffer'
-      
-      const isDownloaded = i < downloadedBlocks;
-      const isMoovHead = isVideo && (i < 2);
-      const isMoovTail = isVideo && (i >= totalBlocks - 2);
-      const isStreamBuffer = isStreaming && isVideo && (i >= downloadedBlocks && i < downloadedBlocks + 4);
-
-      if (isMoovHead || isMoovTail) {
-        state = 'moov';
-      } else if (isStreamBuffer) {
-        state = 'buffer';
-      } else if (isDownloaded) {
-        state = 'downloaded';
+      if (isVideo && (i < 2 || i >= totalBlocks - 2)) {
+        list[i] = 'moov';
+      } else if (isStreaming && isVideo && (i >= dl && i < bufEnd)) {
+        list[i] = 'buffer';
+      } else if (i < dl) {
+        list[i] = 'downloaded';
+      } else {
+        list[i] = 'pending';
       }
-
-      list.push({ index: i, state });
     }
     return list;
   });
 
   const estimatedPieceSize = $derived.by(() => {
     if (!torrentLength) return '2.00 MiB';
-    const bytes = torrentLength / totalBlocks;
-    return formatDataSize(bytes);
+    return formatDataSize(torrentLength / totalBlocks);
   });
 </script>
 
@@ -64,10 +58,10 @@
   </div>
 
   <div class="piece-matrix">
-    {#each blocks as block}
+    {#each blocks as state, i (i)}
       <div 
-        class="piece-block {block.state}"
-        title={`Piece #${block.index + 1} · Status: ${block.state.toUpperCase()}`}
+        class="piece-block {state}"
+        title={`Piece #${i + 1} · Status: ${state.toUpperCase()}`}
       ></div>
     {/each}
   </div>
@@ -89,6 +83,7 @@
     flex-direction: column;
     gap: 10px;
     box-shadow: var(--glass-shadow);
+    contain: content;
   }
 
   .visualizer-header {
@@ -169,7 +164,7 @@
   .piece-block {
     height: 12px;
     border-radius: 2px;
-    transition: all 0.2s ease;
+    transition: background-color 0.15s ease;
   }
 
   .piece-block.moov {

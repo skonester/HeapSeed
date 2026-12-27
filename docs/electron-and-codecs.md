@@ -3,7 +3,7 @@
 The app uses Electron 45.3.2 (Chromium 156.0.8078.100, bundled Node 24.22.2),
 electron-builder 26.18.0, Vite 8.3.8, Svelte 5.57.3, and its Vite plugin 7.3.1.
 CI installs with `npm ci` on Node 24 and builds Windows and Linux packages.
-The manifest and lockfile identify HeapSeed as 1.2.4.
+The manifest and lockfile identify HeapSeed as 1.2.5.
 
 The platform build jobs use `--publish never` and upload their packages as
 workflow artifacts. A single publishing job waits for both builds, downloads

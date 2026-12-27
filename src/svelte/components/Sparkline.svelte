@@ -8,26 +8,31 @@
     strokeWidth = 1.75
   } = $props();
 
-  const maxVal = $derived(Math.max(1, ...data));
-  const points = $derived.by(() => {
-    if (!data.length) return '';
-    const step = data.length > 1 ? width / (data.length - 1) : width;
-    return data
-      .map((val, idx) => {
-        const x = idx * step;
-        const normalized = val / maxVal;
-        const y = height - (normalized * (height - 4) + 2);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  });
+  // Ultra-efficient single-pass SVG path computation (0 intermediate arrays)
+  const pathData = $derived.by(() => {
+    const len = data.length;
+    if (!len) return { points: '', areaPoints: '' };
 
-  const areaPoints = $derived.by(() => {
-    if (!data.length) return '';
-    const step = data.length > 1 ? width / (data.length - 1) : width;
-    const firstX = 0;
-    const lastX = (data.length - 1) * step;
-    return `${firstX},${height} ${points} ${lastX},${height}`;
+    let maxVal = 1;
+    for (let i = 0; i < len; i++) {
+      if (data[i] > maxVal) maxVal = data[i];
+    }
+
+    const step = len > 1 ? width / (len - 1) : width;
+    const hRange = height - 4;
+    let pts = '';
+
+    for (let i = 0; i < len; i++) {
+      const x = (i * step).toFixed(1);
+      const normalized = data[i] / maxVal;
+      const y = (height - (normalized * hRange + 2)).toFixed(1);
+      pts += (i === 0 ? '' : ' ') + `${x},${y}`;
+    }
+
+    const lastX = ((len - 1) * step).toFixed(1);
+    const area = `0,${height} ${pts} ${lastX},${height}`;
+
+    return { points: pts, areaPoints: area };
   });
 </script>
 
@@ -39,10 +44,10 @@
         <stop offset="100%" stop-color={color} stop-opacity="0.0" />
       </linearGradient>
     </defs>
-    {#if points}
-      <polygon points={areaPoints} fill="url(#{gradientId})" />
+    {#if pathData.points}
+      <polygon points={pathData.areaPoints} fill="url(#{gradientId})" />
       <polyline
-        points={points}
+        points={pathData.points}
         fill="none"
         stroke={color}
         stroke-width={strokeWidth}
@@ -62,6 +67,8 @@
     justify-content: center;
     position: relative;
     overflow: hidden;
+    contain: strict;
+    will-change: transform;
   }
   .sparkline-svg {
     display: block;

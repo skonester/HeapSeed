@@ -1,7 +1,7 @@
 {
   "name": "HeapSeed",
   "productName": "HeapSeed",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "HeapSeed Network Application",
   "author": {
     "name": "skonester",
@@ -93,9 +93,11 @@
     }
   },
   "dependencies": {
+    "@lucide/svelte": "^1.74.0",
     "axios": "1.21.1",
     "cheerio": "^1.2.0",
     "electron-updater": "6.8.11",
+    "paneforge": "^1.0.2",
     "plyr": "3.8.5",
     "sound-play": "^1.1.0",
     "trash": "10.1.1",

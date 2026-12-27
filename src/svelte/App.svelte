@@ -1,21 +1,21 @@
 <script>
   import { onMount, tick } from 'svelte';
+  import Toast from './components/Toast.svelte';
   import Topbar from './components/Topbar.svelte';
   import SearchPane from './components/SearchPane.svelte';
   import NavRail from './components/NavRail.svelte';
   import TransfersHub from './components/TransfersHub.svelte';
   import TelemetryHub from './components/TelemetryHub.svelte';
   import AddTorrentModal from './components/AddTorrentModal.svelte';
-  import Toast from './components/Toast.svelte';
   import Player from './components/Player.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
   import RemoveDialog from './components/RemoveDialog.svelte';
   import FilePicker from './components/FilePicker.svelte';
 
-
   const BYTE_GB = 1073741824;
   const BYTE_MB = 1048576;
   const BYTE_KB = 1024;
+  const MAX_HISTORY_POINTS = 60;
 
   const categories = [
     { value: 'all', label: 'All' },
@@ -35,43 +35,61 @@
   const sourceLabels = { LimeTorrents: 'Lime', TorrentDownloads: 'TorrentDL' };
   const themeModes = ['system', 'light', 'dark'];
 
-  let query = '';
-  let allResults = [];
-  let activeTorrents = [];
-  let category = 'all';
-  let sortMode = 'seeders';
-  let enabledSources = [...sources];
-  let searchHistory = [];
-  let showHistoryMenu = false;
-  let showCommandMenu = false;
-  let isSearching = false;
-  let searchError = '';
-  let message = 'No active peer connections.';
-  let selectedInfoHash = '';
-  let platform = '';
-  let themeMode = 'system';
-  let isDarkMode = true;
-  let videoVisible = false;
-  let activeStream = { url: '', mime: '', version: 0 };
-  let settingsOpen = false;
-  let removeRequest = [];
-  let pickQueue = [];
-  let activeView = 'transfers';
-  let addModalOpen = false;
-  let searchPane;
-  let downSpeedHistory = [];
-  let upSpeedHistory = [];
-  let toastMessage = '';
-  let toastType = 'info';
-  let toastTimer;
+  let query = $state('');
+  // Backend snapshots are replaced as a whole; their fields do not need proxies.
+  let allResults = $state.raw([]);
+  let activeTorrents = $state.raw([]);
+  let category = $state('all');
+  let sortMode = $state('seeders');
+  let enabledSources = $state([...sources]);
+  let searchHistory = $state([]);
+  let showHistoryMenu = $state(false);
+  let showCommandMenu = $state(false);
+  let isSearching = $state(false);
+  let searchError = $state('');
+  let message = $state('No active peer connections.');
+  let selectedInfoHash = $state('');
+  let platform = $state('');
+  let themeMode = $state('system');
+  let isDarkMode = $state(true);
+  let videoVisible = $state(false);
+  let activeStream = $state({ url: '', mime: '', version: 0 });
+  let settingsOpen = $state(false);
+  let removeRequest = $state([]);
+  let pickQueue = $state([]);
+  let activeView = $state('transfers');
+  let addModalOpen = $state(false);
+  let searchPane = $state();
+  let downSpeedHistory = $state([]);
+  let upSpeedHistory = $state([]);
+  let toastMessage = $state('');
+  let toastType = $state('info');
+  let toastTimer = null;
 
-  $: currentPick = pickQueue[0] || null;
+  const currentPick = $derived(pickQueue[0] || null);
 
-  $: effectiveTheme = themeMode === 'system' ? (isDarkMode ? 'dark' : 'light') : themeMode;
-  $: filteredResults = getFilteredResults(allResults, enabledSources, category, sortMode);
-  $: selectedTorrent = activeTorrents.find((torrent) => torrent.infoHash === selectedInfoHash) || activeTorrents[0] || null;
-  $: transferStats = getTransferStats(activeTorrents);
-  $: if (activeTorrents.length && !selectedInfoHash) selectedInfoHash = activeTorrents[0].infoHash;
+  const effectiveTheme = $derived(
+    themeMode === 'system' ? (isDarkMode ? 'dark' : 'light') : themeMode
+  );
+
+  const filteredResults = $derived.by(() => {
+    return getFilteredResults(allResults, enabledSources, category, sortMode);
+  });
+
+  const selectedTorrent = $derived.by(() => {
+    const hash = selectedInfoHash;
+    const list = activeTorrents;
+    if (hash) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].infoHash === hash) return list[i];
+      }
+    }
+    return list[0] || null;
+  });
+
+  const transferStats = $derived.by(() => {
+    return getTransferStats(activeTorrents);
+  });
 
   function getApi() {
     return window.api || {};
@@ -104,44 +122,73 @@
   function handleShortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     if (settingsOpen || addModalOpen || removeRequest.length || currentPick) return;
-    if (event.key.toLowerCase() === 'k') {
+    const key = event.key.toLowerCase();
+    if (key === 'k') {
       event.preventDefault();
       focusSearch();
+    } else if (key === 'n') {
+      event.preventDefault();
+      openAddModal();
+    } else if (key === ',') {
+      event.preventDefault();
+      openSettings();
     }
   }
 
+  // Optimized Filter & Sort with pre-calculated numeric bytes
   function getFilteredResults(results, enabled, selectedCategory, selectedSort) {
+    if (!results || !results.length) return [];
     const enabledSet = new Set(enabled);
-    const filtered = results
-      .filter((torrent) => enabledSet.has(torrent.source))
-      .filter((torrent) => selectedCategory === 'all' || torrent.category === selectedCategory || torrent.category === 'mixed');
+    const isAll = selectedCategory === 'all';
 
-    return [...filtered].sort((a, b) => {
-      if (selectedSort === 'seeders') return (b.seeders || 0) - (a.seeders || 0);
-      if (selectedSort === 'name') return (a.name || '').localeCompare(b.name || '');
-      if (selectedSort === 'size') return parseSize(b.size) - parseSize(a.size);
-      return 0;
-    });
+    const filtered = [];
+    for (let i = 0; i < results.length; i++) {
+      const t = results[i];
+      if (!enabledSet.has(t.source)) continue;
+      if (!isAll && t.category !== selectedCategory && t.category !== 'mixed') continue;
+      filtered.push(t);
+    }
+
+    if (selectedSort === 'seeders') {
+      return filtered.sort((a, b) => (b.seeders || 0) - (a.seeders || 0));
+    }
+    if (selectedSort === 'name') {
+      return filtered.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    }
+    if (selectedSort === 'size') {
+      return filtered.sort((a, b) => (b.parsedBytes || 0) - (a.parsedBytes || 0));
+    }
+    return filtered;
   }
 
+  // Aggregate transfer statistics in one pass.
   function getTransferStats(torrents) {
-    return torrents.reduce((stats, torrent) => {
-      const downloading = !torrent.paused && !torrent.done;
-      const seeding = !torrent.paused && torrent.done;
-      return {
-        count: stats.count + 1,
-        downloading: stats.downloading + (downloading ? 1 : 0),
-        seeding: stats.seeding + (seeding ? 1 : 0),
-        downSpeed: stats.downSpeed + (Number(torrent.downloadSpeed) || 0),
-        upSpeed: stats.upSpeed + (Number(torrent.uploadSpeed) || 0),
-        peers: stats.peers + (Number(torrent.numPeers) || 0)
-      };
-    }, { count: 0, downloading: 0, seeding: 0, downSpeed: 0, upSpeed: 0, peers: 0 });
+    let count = 0;
+    let downloading = 0;
+    let seeding = 0;
+    let downSpeed = 0;
+    let upSpeed = 0;
+    let peers = 0;
+
+    for (let i = 0; i < torrents.length; i++) {
+      const torrent = torrents[i];
+      count++;
+      const isDown = !torrent.paused && !torrent.done;
+      const isSeed = !torrent.paused && torrent.done;
+      if (isDown) downloading++;
+      if (isSeed) seeding++;
+      downSpeed += Number(torrent.downloadSpeed) || 0;
+      upSpeed += Number(torrent.uploadSpeed) || 0;
+      peers += Number(torrent.numPeers) || 0;
+    }
+
+    return { count, downloading, seeding, downSpeed, upSpeed, peers };
   }
 
   function loadHistory() {
     try {
-      searchHistory = JSON.parse(localStorage.getItem('searchHistory') || '[]');
+      const saved = JSON.parse(localStorage.getItem('searchHistory') || '[]');
+      searchHistory = Array.isArray(saved) ? saved.filter((item) => typeof item === 'string').slice(0, 15) : [];
     } catch {
       searchHistory = [];
     }
@@ -150,7 +197,13 @@
   function saveToHistory(value) {
     const trimmed = value.trim();
     if (!trimmed || trimmed.startsWith('magnet:')) return;
-    searchHistory = [trimmed, ...searchHistory.filter((item) => item !== trimmed)].slice(0, 15);
+    const filtered = [trimmed];
+    for (let i = 0; i < searchHistory.length; i++) {
+      if (searchHistory[i] !== trimmed && filtered.length < 15) {
+        filtered.push(searchHistory[i]);
+      }
+    }
+    searchHistory = filtered;
     localStorage.setItem('searchHistory', JSON.stringify(searchHistory));
   }
 
@@ -183,7 +236,17 @@
     try {
       const result = await getApi().searchTorrents?.(input, category);
       if (result?.success) {
-        allResults = result.torrents || [];
+        // Pre-parse byte size once so sort/render never evaluates regex repeatedly
+        const raw = result.torrents || [];
+        const processed = new Array(raw.length);
+        for (let i = 0; i < raw.length; i++) {
+          const item = raw[i];
+          processed[i] = {
+            ...item,
+            parsedBytes: parseSize(item.size)
+          };
+        }
+        allResults = processed;
       } else {
         allResults = [];
         searchError = result?.error || 'Unknown search backend failure';
@@ -274,12 +337,13 @@
     getApi().addTorrent?.(magnet);
     message = 'Adding transfer...';
     setview('transfers');
+    showToast('Transfer submitted to the swarm queue.');
   }
 
   async function copyMagnet(magnet) {
     try {
       await navigator.clipboard.writeText(magnet);
-      showToast('Magnet link copied.', 'success');
+      showToast('Magnet link copied to clipboard.', 'success');
     } catch {
       showToast('Unable to copy the magnet link.', 'error');
     }
@@ -288,7 +352,7 @@
   function openTorrent(torrent) {
     if (torrent) {
       selectedInfoHash = torrent.infoHash;
-      getApi().openTorrent?.(torrent);
+      getApi().openTorrent?.($state.snapshot(torrent));
     }
   }
 
@@ -302,12 +366,12 @@
   function showTorrentOptions(event, torrent) {
     event.preventDefault();
     selectedInfoHash = torrent.infoHash;
-    getApi().showTorrentOptions?.(torrent, { x: event.clientX, y: event.clientY });
+    getApi().showTorrentOptions?.($state.snapshot(torrent), { x: event.clientX, y: event.clientY });
   }
 
   function parseSize(size) {
     if (!size) return 0;
-    const units = { B: 1, KB: BYTE_KB, MB: BYTE_MB, GB: BYTE_GB, TB: 1099511627776 };
+    const units = { B: 1, KB: BYTE_KB, KIB: BYTE_KB, MB: BYTE_MB, MIB: BYTE_MB, GB: BYTE_GB, GIB: BYTE_GB, TB: 1099511627776, TIB: 1099511627776 };
     const match = String(size).match(/([0-9.]+)\s*([A-Z]+)/i);
     return match ? parseFloat(match[1]) * (units[match[2].toUpperCase()] || 0) : 0;
   }
@@ -375,8 +439,6 @@
     return `${formatDataSize(torrent.downloadSpeed || 0)}/s down | ${torrent.numPeers || 0} peers | ETR ${calculateTimeRemaining(timeRemaining)}`;
   }
 
-
-
   onMount(() => {
     loadHistory();
     applyThemeClasses();
@@ -388,70 +450,81 @@
       if (appearance) themeMode = appearance;
       applyThemeClasses();
     });
+
     api.onStartPlyrStream?.(({ streamUrl, mimeType }) => {
       videoVisible = true;
       activeStream = { url: streamUrl, mime: mimeType, version: activeStream.version + 1 };
       setview('player');
     });
+
     api.onUpdateTorrents?.((torrents) => {
       activeTorrents = Array.isArray(torrents) ? torrents : [];
       if (activeTorrents.length) message = '';
-      if (selectedInfoHash && !activeTorrents.some((torrent) => torrent.infoHash === selectedInfoHash)) {
+      if (!activeTorrents.some((torrent) => torrent.infoHash === selectedInfoHash)) {
         selectedInfoHash = activeTorrents[0]?.infoHash || '';
       }
     });
+
     api.onRemoveTorrent?.((infoHash) => {
       activeTorrents = activeTorrents.filter((torrent) => torrent.infoHash !== infoHash);
       pickQueue = pickQueue.filter((pick) => pick.infoHash !== infoHash);
       if (selectedInfoHash === infoHash) selectedInfoHash = activeTorrents[0]?.infoHash || '';
     });
+
     api.onAddingTorrent?.(() => {
       message = 'Connecting to peer swarm...';
     });
+
     api.onOptionsClosed?.(() => {
       showCommandMenu = false;
     });
+
     api.onTorrentError?.(({ infoHash, error }) => {
       message = error || 'Torrent failed.';
       showToast(message, 'error');
       patchTorrent(infoHash, { error: error || 'Torrent failed' });
     });
+
     api.onPauseTorrent?.((infoHash) => {
       patchTorrent(infoHash, { paused: true });
     });
+
     api.onResumeTorrent?.((infoHash) => {
       patchTorrent(infoHash, { paused: false });
     });
+
     api.onTorrentDone?.(({ infoHash, length }) => {
       patchTorrent(infoHash, { done: true, progress: 1, length });
       message = 'Transfer complete.';
       showToast(message, 'success');
     });
+
     api.onOpenSettings?.(() => {
       settingsOpen = true;
     });
+
     api.onConfirmRemove?.((torrents) => {
       removeRequest = Array.isArray(torrents) ? torrents : [];
     });
+
     api.onPickFiles?.((request) => {
-      // One pending choice per torrent; the newest request replaces an older one
       pickQueue = [...pickQueue.filter((pick) => pick.infoHash !== request.infoHash), request];
     });
 
     const sampleBandwidth = setInterval(() => {
-      downSpeedHistory = [...downSpeedHistory.slice(-59), transferStats.downSpeed];
-      upSpeedHistory = [...upSpeedHistory.slice(-59), transferStats.upSpeed];
+      downSpeedHistory = [...downSpeedHistory.slice(-(MAX_HISTORY_POINTS - 1)), transferStats.downSpeed];
+      upSpeedHistory = [...upSpeedHistory.slice(-(MAX_HISTORY_POINTS - 1)), transferStats.upSpeed];
     }, 1000);
 
     return () => {
       clearInterval(sampleBandwidth);
-      clearTimeout(toastTimer);
+      if (toastTimer) clearTimeout(toastTimer);
     };
   });
 </script>
 
 <svelte:head>
-  <title>HeapSeed</title>
+  <title>HeapSeed — Streaming BitTorrent Studio</title>
 </svelte:head>
 
 <svelte:window onkeydown={handleShortcut} />
@@ -507,61 +580,67 @@
       </div>
 
       <div class="view-panel" hidden={activeView !== 'search'}>
-    <SearchPane
-      bind:this={searchPane}
-      bind:query
-      bind:showHistoryMenu
-      {searchHistory}
-      {isSearching}
-      bind:category
-      bind:sortMode
-      bind:enabledSources
-      {categories}
-      {sortModes}
-      {sources}
-      {sourceLabels}
-      {filteredResults}
-      {searchError}
-      {handleSearch}
-      {selectHistoryItem}
-      {clearHistory}
-      {pasteFromClipboard}
-      {resetSearch}
-      {toggleSource}
-      {getResultType}
-      {initiatePayload}
-      {copyMagnet}
-    />
+        <SearchPane
+          bind:this={searchPane}
+          bind:query
+          bind:showHistoryMenu
+          {searchHistory}
+          {isSearching}
+          bind:category
+          bind:sortMode
+          bind:enabledSources
+          {categories}
+          {sortModes}
+          {sources}
+          {sourceLabels}
+          {filteredResults}
+          {searchError}
+          {handleSearch}
+          {selectHistoryItem}
+          {clearHistory}
+          {pasteFromClipboard}
+          {resetSearch}
+          {toggleSource}
+          {getResultType}
+          {initiatePayload}
+          {copyMagnet}
+        />
       </div>
 
       <div class="view-panel" hidden={activeView !== 'player'}>
-      <Player
-        bind:videoVisible
-        {selectedTorrent}
-        {openTorrent}
-        {activeStream}
-        {formatDataSize}
-      />
+        <Player
+          bind:videoVisible
+          {selectedTorrent}
+          {openTorrent}
+          {activeStream}
+          {formatDataSize}
+        />
       </div>
 
       <div class="view-panel" hidden={activeView !== 'telemetry'}>
-      <TelemetryHub
-        {transferStats}
-        {activeTorrents}
-        {selectedTorrent}
-        {formatDataSize}
-        {openTorrent}
-        {downSpeedHistory}
-        {upSpeedHistory}
-      />
+        {#if activeView === 'telemetry'}
+        <TelemetryHub
+          {transferStats}
+          {activeTorrents}
+          {selectedTorrent}
+          {formatDataSize}
+          {openTorrent}
+          {downSpeedHistory}
+          {upSpeedHistory}
+        />
+        {/if}
       </div>
     </main>
   </div>
 
-  <AddTorrentModal open={addModalOpen} onclose={() => addModalOpen = false} onadd={initiatePayload} readClipboard={() => getApi().readClipboard?.() || ''} />
+  <AddTorrentModal
+    open={addModalOpen}
+    onclose={() => addModalOpen = false}
+    onadd={initiatePayload}
+    readClipboard={() => getApi().readClipboard?.() || ''}
+  />
   <SettingsDialog open={settingsOpen} onclose={() => settingsOpen = false} {getApi} />
   <RemoveDialog torrents={removeRequest} {platform} onclose={closeRemove} {getApi} />
   <FilePicker request={currentPick} onclose={closePick} {getApi} {formatDataSize} />
   <Toast message={toastMessage} type={toastType} visible={!!toastMessage} onclose={() => toastMessage = ''} />
 </div>
-

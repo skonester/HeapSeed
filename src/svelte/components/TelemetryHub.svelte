@@ -12,17 +12,16 @@
     openTorrent = () => {}
   } = $props();
 
-  const totalDownloaded = $derived.by(() => {
-    return activeTorrents.reduce((acc, t) => acc + (t.downloaded || 0), 0);
-  });
-
-  const totalUploaded = $derived.by(() => {
-    return activeTorrents.reduce((acc, t) => acc + (t.uploaded || 0), 0);
-  });
-
-  const aggregateRatio = $derived.by(() => {
-    if (!totalDownloaded) return '0.00';
-    return (totalUploaded / totalDownloaded).toFixed(2);
+  // Single-pass computation of session totals (0 intermediate array allocations)
+  const sessionStats = $derived.by(() => {
+    let down = 0;
+    let up = 0;
+    for (let i = 0; i < activeTorrents.length; i++) {
+      down += activeTorrents[i].downloaded || 0;
+      up += activeTorrents[i].uploaded || 0;
+    }
+    const ratio = down ? (up / down).toFixed(2) : '0.00';
+    return { down, up, ratio };
   });
 </script>
 
@@ -42,7 +41,7 @@
         <Sparkline data={downSpeedHistory} color="#00f2fe" width={240} height={40} strokeWidth={2} />
       </div>
       <div class="metric-footer">
-        <span>Session: {formatDataSize(totalDownloaded)}</span>
+        <span>Session: {formatDataSize(sessionStats.down)}</span>
       </div>
     </div>
 
@@ -59,7 +58,7 @@
         <Sparkline data={upSpeedHistory} color="#8b5cf6" width={240} height={40} strokeWidth={2} />
       </div>
       <div class="metric-footer">
-        <span>Session: {formatDataSize(totalUploaded)}</span>
+        <span>Session: {formatDataSize(sessionStats.up)}</span>
       </div>
     </div>
 
@@ -84,7 +83,7 @@
         </div>
       </div>
       <div class="metric-footer">
-        <span>Share Ratio: <strong class="text-accent">{aggregateRatio}</strong></span>
+        <span>Share Ratio: <strong class="text-accent">{sessionStats.ratio}</strong></span>
       </div>
     </div>
   </div>
@@ -137,7 +136,7 @@
 
         <div class="swarms-list">
           {#if activeTorrents.length > 0}
-            {#each activeTorrents as torrent}
+            {#each activeTorrents as torrent (torrent.infoHash)}
               {@const progress = Math.max(0, Math.min(1, Number(torrent.progress) || 0))}
               <div class="swarm-row">
                 <div class="swarm-info">
@@ -370,6 +369,8 @@
     border-radius: 8px;
     background: var(--surface-2);
     border: 1px solid var(--border);
+    content-visibility: auto;
+    contain-intrinsic-size: 0 46px;
   }
 
   .swarm-info {

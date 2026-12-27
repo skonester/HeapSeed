@@ -232,7 +232,7 @@
       {#if viewMode === 'grid'}
         <!-- Grid View of Results with Movie Posters where available -->
         <div class="results-grid animate-fade-in">
-          {#each filteredResults as result}
+          {#each filteredResults as result (result)}
             {@const resultType = getResultType(result)}
             {@const health = getHealthScore(result.seeders, result.leechers)}
             
@@ -301,7 +301,7 @@
       {:else}
         <!-- Dense List View -->
         <div class="results-list-table animate-fade-in">
-          {#each filteredResults as result}
+          {#each filteredResults as result (result)}
             {@const resultType = getResultType(result)}
             {@const health = getHealthScore(result.seeders, result.leechers)}
 
@@ -718,7 +718,9 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    content-visibility: auto;
+    contain-intrinsic-size: 0 240px;
   }
 
   .result-card:hover {
@@ -916,6 +918,8 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     transition: all 0.15s ease;
+    content-visibility: auto;
+    contain-intrinsic-size: 0 52px;
   }
   .table-row:hover {
     background: var(--surface-2);

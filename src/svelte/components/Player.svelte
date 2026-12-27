@@ -1,6 +1,10 @@
 <script>
   import { onDestroy, tick } from 'svelte';
   import Plyr from 'plyr';
+  import rawSprite from '../../assets/plyr.svg?raw';
+  import placeholderVideo from '../../assets/player-placeholder.mp4?url';
+
+  const playerSprite = rawSprite.slice(rawSprite.indexOf('<svg'));
 
   let {
     videoVisible = $bindable(false),
@@ -18,6 +22,10 @@
     if (!streamUrl || !playerEl) return;
     
     player ||= new Plyr(playerEl, {
+      // Keep player initialization offline and within the app's security policy.
+      loadSprite: false,
+      iconUrl: '',
+      blankVideo: placeholderVideo,
       controls: [
         'play-large',
         'play',
@@ -62,6 +70,7 @@
   });
 </script>
 
+<div hidden aria-hidden="true">{@html playerSprite}</div>
 <div class="cinema-theater glass-panel" class:is-active={videoVisible}>
   {#if videoVisible}
     <div class="theater-screen animate-fade-in">
