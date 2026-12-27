@@ -71,11 +71,16 @@ if (!process.versions.electron) {
           document.querySelector('dialog[open] [aria-label="Close dialog"]').click();
           await waitFor(() => !document.querySelector('dialog[open]'));
           document.querySelector('[aria-label="Add Transfer"]').click();
-          await waitFor(() => document.querySelector('textarea')?.value === ${JSON.stringify(magnet)});
-          input = document.querySelector('textarea');
+          await waitFor(() => document.querySelector('dialog[open] textarea')?.value === ${JSON.stringify(magnet)});
+          input = document.querySelector('dialog[open] textarea');
           input.value = 'typed content'; input.dispatchEvent(new Event('input', { bubbles: true }));
           [...document.querySelectorAll('button')].find(b => b.textContent.includes('Paste from Clipboard')).click();
           await waitFor(() => input.value === ${JSON.stringify(magnet)});
+          document.querySelector('dialog[open] [aria-label="Close dialog"]').click();
+          for (const [label, heading] of [['Direct Downloads', 'Downloads'], ['Batch Download', 'Batch download'], ['Download History', 'History'], ['Settings', 'Settings']]) {
+            document.querySelector('.nav-rail [aria-label="' + label + '"]').click();
+            await waitFor(() => [...document.querySelectorAll('.view-panel:not([hidden]) h2')].some(h => h.textContent === heading));
+          }
           return { title: document.title, clipboard: 'passed', modal: 'passed', native: 'passed' };
         })()`);
         if (mediaFile) {
