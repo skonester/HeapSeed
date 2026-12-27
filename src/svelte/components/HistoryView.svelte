@@ -1,68 +1,43 @@
 <script>
+  // Markup adapted from N13 Download Manager (MIT, see THIRD-PARTY-NOTICES.md). src/svelte/n13/history.js fills in the table.
   import { onMount } from 'svelte';
-  import X from '@lucide/svelte/icons/x';
-  import RotateCw from '@lucide/svelte/icons/rotate-cw';
-  import FolderOpen from '@lucide/svelte/icons/folder-open';
-  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import { App } from '../n13/app.js';
+  import { HistoryPage } from '../n13/history.js';
+  import { Utils } from '../n13/utils.js';
 
-  let { call, getApi, addDownloads, formatDataSize } = $props();
+  const filters = { all: 'All', Complete: 'Completed', Failed: 'Failed', Cancelled: 'Cancelled' };
 
-  let entries = $state.raw([]);
-  let filter = $state('all');
-  let search = $state('');
-  let confirming = $state(false);
-
-  const filters = { all: 'All', completed: 'Finished', failed: 'Failed' };
-  const shown = $derived(entries.filter((entry) => (filter === 'all' || entry.status === filter)
-    && `${entry.name} ${entry.url}`.toLowerCase().includes(search.trim().toLowerCase())));
-
-  onMount(() => {
-    call(getApi().history.list()).then((list) => { entries = list || []; });
-    return getApi().onHistory((list) => { entries = list; });
-  });
-
-  async function clearAll() {
-    if (confirming) await call(getApi().history.clear());
-    confirming = !confirming;
-  }
+  onMount(() => HistoryPage.bind(App));
 </script>
 
-<section class="page">
-  <div class="page-head">
-    <h2>History</h2>
-    <div class="page-actions">
-      <input class="field-input" type="search" placeholder="Search" aria-label="Search history" bind:value={search} />
-      <button type="button" class="secondary-btn small" disabled={!entries.length} onclick={clearAll} onblur={() => confirming = false}>
-        {confirming ? 'Click again to clear' : 'Clear history'}
-      </button>
+<div class="n13">
+  <section class="page" id="page-history">
+    <div class="page-head">
+      <h2>History</h2>
+      <div class="page-actions">
+        <input class="input search-input" id="historySearch" type="search" placeholder="Search" aria-label="Search history" />
+        <button type="button" class="btn btn-ghost btn-sm" id="btnClearHistory">{@html Utils.icon('trash', 15)}<span>Clear history</span></button>
+      </div>
     </div>
-  </div>
-  <p class="page-note">Finished and failed direct downloads. Clearing the history never deletes files.</p>
-
-  <div class="chip-row">
-    {#each Object.entries(filters) as [key, label]}
-      <button type="button" class="chip" class:active={filter === key} onclick={() => filter = key}>{label}</button>
-    {/each}
-  </div>
-
-  <div class="page-scroll">
-    {#each shown as entry (entry.id)}
-      <article class="list-row">
-        <div class="list-main">
-          <div class="list-title" title={entry.url}>{entry.name}</div>
-          <div class="list-detail" class:is-error={entry.status === 'failed'}>
-            {entry.status === 'failed' ? entry.error : `${formatDataSize(entry.size)} · ${entry.category}`} · {new Date(entry.finishedAt).toLocaleString()}
-          </div>
-        </div>
-        {#if entry.status === 'completed'}
-          <button type="button" class="icon-btn" title="Open" aria-label="Open" onclick={() => call(getApi().downloads.open(entry.id))}><ExternalLink size={15} /></button>
-          <button type="button" class="icon-btn" title="Show in folder" aria-label="Show in folder" onclick={() => call(getApi().downloads.show(entry.id))}><FolderOpen size={15} /></button>
-        {/if}
-        <button type="button" class="icon-btn" title="Download again" aria-label="Download again" onclick={() => addDownloads([entry.url])}><RotateCw size={15} /></button>
-        <button type="button" class="icon-btn" title="Remove from history" aria-label="Remove from history" onclick={() => call(getApi().history.remove(entry.id))}><X size={15} /></button>
-      </article>
-    {:else}
-      <div class="page-empty">{entries.length ? 'Nothing matches.' : 'Downloads you finish will be listed here.'}</div>
-    {/each}
-  </div>
-</section>
+    <div class="page-scroll">
+      <div class="analytics" id="historyStats" hidden></div>
+      <div class="chips" id="historyFilterChips" role="group" aria-label="Filter history">
+        {#each Object.entries(filters) as [value, label]}
+          <button type="button" class="chip" class:active={value === 'all'} aria-pressed={value === 'all'} data-hfilter={value}>{label}</button>
+        {/each}
+      </div>
+      <div class="table-card">
+        <table class="table" id="historyTable" hidden>
+          <thead>
+            <tr>
+              <th class="h-date">Date</th><th class="h-name">File</th><th class="h-size">Size</th><th class="h-cat">Category</th>
+              <th class="h-status">Status</th><th class="h-dir">Location</th><th class="h-actions" aria-label="Actions"></th>
+            </tr>
+          </thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+        <div id="historyEmpty" hidden></div>
+      </div>
+    </div>
+  </section>
+</div>

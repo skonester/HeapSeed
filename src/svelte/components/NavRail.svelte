@@ -2,6 +2,7 @@
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import Search from '@lucide/svelte/icons/search';
   import Film from '@lucide/svelte/icons/film';
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Activity from '@lucide/svelte/icons/activity';
   import CloudDownload from '@lucide/svelte/icons/cloud-download';
   import Layers from '@lucide/svelte/icons/layers';
@@ -63,6 +64,7 @@
       </button>
     {/snippet}
 
+    {@render item('dashboard', 'Dashboard', 'Dashboard', LayoutDashboard, 0)}
     {@render item('downloads', 'Downloads', 'Direct Downloads', CloudDownload, activeDownloads)}
     {@render item('batch', 'Batch', 'Batch Download', Layers, 0)}
     {@render item('history', 'History', 'Download History', History, 0)}
@@ -319,7 +321,7 @@
     border-color: var(--accent);
   }
 
-  /* Seven items do not fit the smallest window at full size */
+  /* Eight items do not fit the smallest window at full size */
   @media (max-height: 760px) {
     .nav-rail-top { gap: 2px; }
     .nav-rail-bottom { gap: 5px; }

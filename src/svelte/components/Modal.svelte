@@ -34,6 +34,7 @@
 
 <style>
   .modal {
+    margin: auto; /* the global reset removes the browser's centring */
     width: min(500px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
     padding: 0;

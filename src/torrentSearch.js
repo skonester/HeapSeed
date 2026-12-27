@@ -1,5 +1,5 @@
-const axios = require('axios');
-const cheerio = require('cheerio');
+// Loaded with the first search: together they take longer to load than the window
+let axios, cheerio;
 
 async function searchYTS(query) {
   try {
@@ -231,6 +231,8 @@ async function searchTorrentDownloads(query) {
 }
 
 async function searchTorrents(query) {
+  axios ??= require('axios');
+  cheerio ??= require('cheerio');
   const [yts, nyaa, lime, td] = await Promise.allSettled([
     searchYTS(query),
     searchNyaa(query),

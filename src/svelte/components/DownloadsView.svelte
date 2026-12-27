@@ -1,230 +1,145 @@
 <script>
-  import Pause from '@lucide/svelte/icons/pause';
-  import Play from '@lucide/svelte/icons/play';
-  import RotateCw from '@lucide/svelte/icons/rotate-cw';
-  import X from '@lucide/svelte/icons/x';
-  import Trash2 from '@lucide/svelte/icons/trash-2';
-  import ChevronUp from '@lucide/svelte/icons/chevron-up';
-  import ChevronDown from '@lucide/svelte/icons/chevron-down';
-  import FolderOpen from '@lucide/svelte/icons/folder-open';
-  import ExternalLink from '@lucide/svelte/icons/external-link';
-  import Modal from './Modal.svelte';
+  // Markup adapted from N13 Download Manager (MIT, see THIRD-PARTY-NOTICES.md). src/svelte/n13/ draws the list and runs the buttons.
+  import { onMount } from 'svelte';
+  import { App } from '../n13/app.js';
+  import { DownloadsActions } from '../n13/downloads-actions.js';
+  import { Utils } from '../n13/utils.js';
 
-  let { downloads, call, getApi, openAddModal, formatDataSize, openDownloads } = $props();
+  let { settings, getApi, openAddModal, openDownloads } = $props();
 
-  const states = {
-    all: ['All', () => true],
-    active: ['Active', (task) => ['downloading', 'retrying'].includes(task.status)],
-    queued: ['Queued', (task) => task.status === 'queued'],
-    paused: ['Paused', (task) => task.status === 'paused'],
-    completed: ['Finished', (task) => task.status === 'completed'],
-    failed: ['Failed', (task) => task.status === 'failed']
+  const summary = [
+    ['active', 'Active', 'download', 'dlSumActive'],
+    ['completed', 'Completed', 'check', 'dlSumCompleted'],
+    ['paused', 'Paused', 'pause', 'dlSumPaused'],
+    ['failed', 'Failed', 'alert', 'dlSumFailed']
+  ];
+  const stateFilters = { all: 'All states', active: 'Active', queued: 'Queued', paused: 'Paused', completed: 'Completed', failed: 'Failed' };
+  const sorts = {
+    'newest:-1': 'Newest first', 'newest:1': 'Oldest first', 'queue:1': 'Queue order', 'name:1': 'Name A-Z', 'name:-1': 'Name Z-A',
+    'size:-1': 'Largest first', 'size:1': 'Smallest first', 'progress:-1': 'Most complete', 'speed:-1': 'Fastest first'
   };
 
-  let filter = $state('all');
-  let category = $state('');
-  let removing = $state(null);
-  let limit = $state(3);
-
-  const tasks = $derived(downloads.tasks);
-  const categories = $derived([...new Set(tasks.map((task) => task.category))].sort());
-  const shown = $derived(tasks.filter((task) => states[filter][1](task) && (!category || task.category === category)));
-  const canPause = $derived(tasks.some((task) => ['downloading', 'queued', 'retrying'].includes(task.status)));
-  const canResume = $derived(tasks.some((task) => task.status === 'paused'));
-  const canClear = $derived(tasks.some((task) => task.status === 'completed'));
-
-  $effect(() => {
-    if (category && !categories.includes(category)) category = '';
-  });
-
-  $effect(() => {
-    getApi().getSettings?.().then((result) => { limit = result.settings.max_concurrent; });
-    return getApi().onSettings?.((settings) => { limit = settings.max_concurrent; });
-  });
-
-  const run = (name, ...args) => call(getApi().downloads[name](...args));
-
-  function setLimit(event) {
-    getApi().setSettings({ max_concurrent: Number(event.currentTarget.value) });
+  function search(event) {
+    App.state.search = event.currentTarget.value.trim().toLowerCase();
+    App._renderDownloads(true);
   }
 
-  function duration(seconds) {
-    const s = Math.round(seconds);
-    if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m left`;
-    return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s left` : `${s}s left`;
-  }
-
-  function detail(task) {
-    const size = task.total ? `${formatDataSize(task.received)} of ${formatDataSize(task.total)}` : formatDataSize(task.received);
-    if (task.status === 'completed') return `${formatDataSize(task.total)} · Finished ${new Date(task.finishedAt).toLocaleString()}`;
-    if (task.status === 'failed') return task.error;
-    if (task.status === 'retrying') return `${task.error} Trying again at ${new Date(task.retryAt).toLocaleTimeString()}.`;
-    if (task.status === 'paused') return `Paused · ${size}`;
-    if (task.status === 'queued') return `${downloads.waitingForSchedule ? 'Waiting for the schedule' : 'Queued'}${task.received ? ` · ${size}` : ''}`;
-    return [size, task.speed ? `${formatDataSize(task.speed)}/s` : 'Connecting', task.eta ? duration(task.eta) : ''].filter(Boolean).join(' · ');
-  }
-
-  function remove(task) {
-    if (task.status === 'completed' || task.received) removing = task;
-    else run('remove', task.id);
-  }
-
-  function confirmRemove(trash) {
-    run('remove', removing.id, trash);
-    removing = null;
-  }
+  onMount(() => DownloadsActions.bindPage(App));
 </script>
 
-<section class="page">
-  <div class="page-head">
-    <h2>Downloads</h2>
-    <div class="page-actions">
-      <label class="limit">
-        At once
-        <select class="field-input" value={limit} onchange={setLimit} aria-label="Downloads at once">
-          {#each Array.from({ length: 10 }, (_, i) => i + 1) as n}<option value={n}>{n}</option>{/each}
-        </select>
-      </label>
-      <button type="button" class="secondary-btn small" disabled={!canPause} onclick={() => run('pause-all')}>Pause all</button>
-      <button type="button" class="secondary-btn small" disabled={!canResume} onclick={() => run('resume-all')}>Resume all</button>
-      <button type="button" class="secondary-btn small" disabled={!canClear} onclick={() => run('clear-finished')}>Clear finished</button>
-      <button type="button" class="secondary-btn small" onclick={openDownloads}>Folder</button>
-      <button type="button" class="primary-btn small" onclick={openAddModal}>Add link</button>
-    </div>
-  </div>
+{#snippet menuItem(id, icon, label)}
+  <button class="dl-menu-item" {id} type="button" role="menuitem">{@html Utils.icon(icon, 15)}<span>{label}</span></button>
+{/snippet}
 
-  {#if tasks.length}
-    <div class="chip-row">
-      {#each Object.entries(states) as [key, [label, matches]]}
-        <button type="button" class="chip" class:active={filter === key} onclick={() => filter = key}>
-          {label} {tasks.filter(matches).length}
-        </button>
-      {/each}
-      {#if categories.length > 1}
-        <select class="field-input category" bind:value={category} aria-label="Category">
-          <option value="">All categories</option>
-          {#each categories as name}<option value={name}>{name}</option>{/each}
-        </select>
-      {/if}
-    </div>
-  {/if}
+{#snippet bulk(id, icon, label)}
+  <button class="dl-bulk-btn" {id} type="button">{@html Utils.icon(icon, 14)}<span>{label}</span></button>
+{/snippet}
 
-  <div class="page-scroll">
-    {#each shown as task (task.id)}
-      <article class="list-row">
-        <div class="list-main">
-          <div class="list-title" title={task.url}>{task.name}</div>
-          <div class="list-detail" class:is-error={task.status === 'failed'} title={task.error || ''}>{detail(task)}</div>
-          {#if task.status !== 'completed'}
-            <div
-              class="bar"
-              class:is-active={task.status === 'downloading'}
-              class:is-unknown={task.status === 'downloading' && !task.total}
-              role="progressbar"
-              aria-label={task.name}
-              aria-valuenow={task.total ? Math.floor((task.received / task.total) * 100) : undefined}
-            >
-              <span style:width="{task.total ? (task.received / task.total) * 100 : 0}%"></span>
-            </div>
-          {/if}
+<div class="n13">
+  <section class="page" id="page-downloads">
+    <div class="page-head">
+      <h2>Downloads</h2>
+      <div class="page-actions">
+        <input class="input search-input" id="globalSearch" type="search" placeholder="Search" aria-label="Search downloads" oninput={search} />
+        <button type="button" class="btn btn-ghost btn-sm" onclick={openDownloads}>{@html Utils.icon('folderOpen', 15)}<span>Folder</span></button>
+        <button type="button" class="btn btn-primary btn-sm" onclick={openAddModal}>{@html Utils.icon('plus', 15)}<span>Add link</span></button>
+      </div>
+    </div>
+
+    <div class="page-scroll">
+      <div class="dl-summary" id="dlSummary" role="group" aria-label="Download summary">
+        {#each summary as [filter, label, icon, id]}
+          <button class="dl-sumcard" type="button" data-sum-filter={filter} aria-pressed="false">
+            <span class="dl-sum-ico sum-{filter}" aria-hidden="true">{@html Utils.icon(icon)}</span>
+            <span class="dl-sum-copy"><strong {id}>0</strong><span>{label}</span></span>
+            <span class="dl-sum-bars" id="{id}Bars" aria-hidden="true"></span>
+            <span class="dl-sum-meter" aria-hidden="true"><i id="{id}Bar"></i></span>
+          </button>
+        {/each}
+      </div>
+
+      <div class="dl-heading dl-filters">
+        <div class="dl-automation" role="group" aria-label="Download automation">
+          <button class="dl-auto-row" id="qsSchedBtn" type="button" aria-haspopup="dialog">
+            <span class="dl-auto-ico" aria-hidden="true">{@html Utils.icon('clock', 15)}</span>
+            <span class="dl-auto-label">Schedule</span>
+            <span class="dl-auto-value" id="qsSchedValue">Off</span>
+          </button>
         </div>
 
-        {#if task.status === 'completed'}
-          <button type="button" class="icon-btn" title="Open" aria-label="Open" onclick={() => run('open', task.id)}><ExternalLink size={15} /></button>
-          <button type="button" class="icon-btn" title="Show in folder" aria-label="Show in folder" onclick={() => run('show', task.id)}><FolderOpen size={15} /></button>
-        {:else}
-          {#if filter === 'all' && !category && task.status !== 'failed'}
-            <button type="button" class="icon-btn" title="Move up" aria-label="Move up" onclick={() => run('move', task.id, -1)}><ChevronUp size={15} /></button>
-            <button type="button" class="icon-btn" title="Move down" aria-label="Move down" onclick={() => run('move', task.id, 1)}><ChevronDown size={15} /></button>
-          {/if}
-          {#if task.status === 'failed' || task.status === 'retrying'}
-            <button type="button" class="icon-btn" title="Try again now" aria-label="Try again now" onclick={() => run('resume', task.id)}><RotateCw size={15} /></button>
-          {:else if task.status === 'paused'}
-            <button type="button" class="icon-btn" title="Resume" aria-label="Resume" onclick={() => run('resume', task.id)}><Play size={15} /></button>
-          {:else}
-            <button type="button" class="icon-btn" title="Pause" aria-label="Pause" onclick={() => run('pause', task.id)}><Pause size={15} /></button>
-          {/if}
-        {/if}
-        <button type="button" class="icon-btn" title="Remove" aria-label="Remove" onclick={() => remove(task)}>
-          {#if task.status === 'completed'}<X size={15} />{:else}<Trash2 size={15} />{/if}
-        </button>
-      </article>
-    {:else}
-      <div class="page-empty">
-        {#if tasks.length}
-          Nothing matches this filter.
-        {:else}
-          <strong>No downloads yet</strong>
-          Add a link to any file and it downloads here. Torrents stay in Transfers.
-        {/if}
+        <div class="dl-heading-actions">
+          <label class="sort-wrap dl-state-wrap">
+            {@html Utils.icon('filter', 14)}
+            <select id="stateFilterSelect" aria-label="Show">
+              {#each Object.entries(stateFilters) as [value, label]}<option {value}>{label}</option>{/each}
+            </select>
+          </label>
+          <label class="sort-wrap">
+            {@html Utils.icon('sortAsc', 14)}
+            <select id="sortSelect" aria-label="Sort by">
+              {#each Object.entries(sorts) as [value, label]}<option {value}>{label}</option>{/each}
+            </select>
+          </label>
+          <div class="dl-menu-wrap">
+            <button class="icon-btn" id="dlQueueMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" title="Queue actions" aria-label="Queue actions">
+              {@html Utils.icon('more', 16)}
+            </button>
+            <div class="dl-picker-menu dl-queue-menu" id="dlQueueMenu" role="menu" hidden>
+              {@render menuItem('btnResumeAll', 'play', 'Resume all')}
+              {@render menuItem('btnPauseAll', 'pause', 'Pause all')}
+              {@render menuItem('btnPauseQueue', 'stop', 'Hold the queue')}
+              <div class="dl-menu-sep" role="separator"></div>
+              {@render menuItem('btnClearFinished', 'check', 'Clear finished')}
+              {@render menuItem('dlBulkClearFailed', 'x', 'Clear failed')}
+              <button class="dl-menu-item" id="qsRetryFailed" type="button" role="menuitem" hidden>
+                {@html Utils.icon('retry', 15)}<span id="qsRetryLabel">Retry failed</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
-    {/each}
-  </div>
-</section>
 
-<Modal open={!!removing} title="Remove download" onclose={() => removing = null}>
-  {#if removing?.status === 'completed'}
-    <p class="page-note">Remove “{removing.name}” from the list only, or also move the file to the trash?</p>
-  {:else if removing}
-    <p class="page-note">“{removing.name}” is not finished. Removing it deletes the {formatDataSize(removing.received)} downloaded so far.</p>
-  {/if}
-  {#snippet footer()}
-    <button type="button" class="secondary-btn small" onclick={() => removing = null}>Cancel</button>
-    {#if removing?.status === 'completed'}
-      <button type="button" class="secondary-btn small" onclick={() => confirmRemove(true)}>Move file to trash</button>
-    {/if}
-    <button type="button" class="primary-btn small" onclick={() => confirmRemove(false)}>{removing?.status === 'completed' ? 'Remove from list' : 'Remove'}</button>
-  {/snippet}
-</Modal>
+      <div class="queue-strip" id="queueStrip" role="group" aria-label="Queue settings" hidden>
+        <div class="qs-item">
+          {@html Utils.icon('gauge', 14)}
+          <span class="qs-lbl">Speed limit</span>
+          <button class="qs-btn" id="qsLimitBtn" type="button">Unlimited</button>
+        </div>
+        <label class="qs-item">
+          <span class="qs-lbl">At once</span>
+          <select class="qs-btn" aria-label="Downloads at once" value={settings?.max_concurrent}
+            onchange={(event) => getApi().setSettings({ max_concurrent: Number(event.currentTarget.value) })}>
+            {#each Array.from({ length: 10 }, (_, i) => i + 1) as n}<option value={n}>{n}</option>{/each}
+          </select>
+        </label>
+        <span class="qs-spacer"></span>
+      </div>
 
-<style>
-  .limit {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--muted);
-    font-size: 11.5px;
-    font-weight: 700;
-  }
+      <div class="shutdown-banner queue-banner" id="qsQueuePausedBanner" role="status" hidden>
+        {@html Utils.icon('pause')}
+        <div class="sb-text">
+          <strong>Queue on hold</strong>
+          <span>Running downloads carry on. No new ones start until you resume the queue.</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="qsQueueResume" type="button">Resume queue</button>
+      </div>
 
-  .limit .field-input,
-  .category {
-    height: 30px;
-  }
+      <div class="cat-strip" id="catStrip" role="group" aria-label="Categories" hidden></div>
 
-  .secondary-btn:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
+      <div class="dl-bulkbar" id="dlBulkBar" role="toolbar" aria-label="Actions for the selected downloads" hidden>
+        <span class="dl-bulk-count"><b id="dlBulkCount">0</b> <span>selected</span></span>
+        <span class="dl-bulk-sep" aria-hidden="true"></span>
+        {@render bulk('dlBulkResume', 'play', 'Resume')}
+        {@render bulk('dlBulkPause', 'pause', 'Pause')}
+        {@render bulk('dlBulkCancel', 'xCircle', 'Cancel')}
+        {@render bulk('dlBulkRemove', 'trash', 'Remove')}
+      </div>
 
-  .bar {
-    position: relative;
-    height: 4px;
-    margin-top: 8px;
-    overflow: hidden;
-    border-radius: 2px;
-    background: var(--surface-3);
-  }
-
-  .bar span {
-    display: block;
-    height: 100%;
-    border-radius: 2px;
-    background: var(--soft);
-    transition: width 0.4s linear;
-  }
-
-  .bar.is-active span {
-    background: var(--accent);
-  }
-
-  .bar.is-unknown span {
-    width: 30% !important;
-    animation: sweep 1.4s infinite ease-in-out;
-  }
-
-  @keyframes sweep {
-    from { transform: translateX(-100%); }
-    to { transform: translateX(340%); }
-  }
-</style>
+      <div class="dl-head dl-select-head" id="downloadHead" hidden>
+        <label class="dl-selectall"><input type="checkbox" id="dlSelectAll" /><span>Select all</span></label>
+      </div>
+      <div class="dl-list" id="downloadList" role="listbox" aria-multiselectable="true" aria-label="Download list"></div>
+      <div id="downloadsEmpty" hidden></div>
+    </div>
+  </section>
+</div>

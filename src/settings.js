@@ -22,6 +22,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     clipboard_monitor: false,
     // Everything below applies to direct downloads only, not torrents
     max_concurrent: 3,
+    connections_per_file: 8,
+    queue_paused: false,    // running downloads carry on, nothing new starts
     duplicate_policy: 'ask',
     auto_categorize: false,
     category_dirs: {},      // category -> folder; missing ones use a folder named after the category
@@ -45,10 +47,10 @@ const DUPLICATE_POLICIES = ['ask', 'rename', 'replace']
 const INT_RANGES = {
     down_limit_kb: [0, MAX_LIMIT_KB], up_limit_kb: [0, MAX_LIMIT_KB], seed_up_limit_kb: [0, MAX_LIMIT_KB],
     http_limit_kb: [0, MAX_LIMIT_KB], night_limit_kb: [0, MAX_LIMIT_KB],
-    max_concurrent: [1, 10], max_retries: [0, 50], retry_delay_s: [1, 600]
+    max_concurrent: [1, 10], connections_per_file: [1, 64], max_retries: [0, 50], retry_delay_s: [1, 600]
 }
 const BOOLEANS = ['seed_after_done', 'close_to_tray', 'launch_at_login', 'auto_update', 'resume_on_startup', 'clipboard_monitor',
-    'auto_categorize', 'schedule_enabled', 'block_private_urls', 'notify_download_done', 'notify_download_failed']
+    'auto_categorize', 'queue_paused', 'schedule_enabled', 'block_private_urls', 'notify_download_done', 'notify_download_failed']
 const TIMES = ['schedule_start', 'schedule_stop', 'night_start', 'night_end']
 
 /** scheme://host:port, or '' for no proxy; null when it is not usable. */

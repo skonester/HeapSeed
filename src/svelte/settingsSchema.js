@@ -22,6 +22,7 @@ export const groups = [
     note: 'These settings are for direct downloads, not torrents.',
     fields: [
       { key: 'max_concurrent', type: 'number', label: 'Downloads at once', min: 1, max: 10 },
+      { key: 'connections_per_file', type: 'number', label: 'Connections per file', min: 1, max: 64, help: 'More can be faster when a server limits each connection. HeapSeed uses one when the server does not allow more.' },
       { key: 'duplicate_policy', type: 'select', label: 'When a link is already in the list', options: [['ask', 'Ask me'], ['rename', 'Download a copy'], ['replace', 'Replace it']] },
       { key: 'auto_categorize', type: 'toggle', label: 'Sort files into folders by type' },
       { key: 'category_dirs', type: 'categories', label: 'Folders', when: 'auto_categorize' }

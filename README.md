@@ -1,6 +1,6 @@
 # HeapSeed
 
-A high-performance, open-source BitTorrent client engineered for real-time MP4 video previewing.
+An open-source BitTorrent client and download manager that plays videos while they download.
 
 <p align="center">
   <a href="https://github.com/skonester/heapseed/releases/latest">
@@ -28,10 +28,12 @@ A high-performance, open-source BitTorrent client engineered for real-time MP4 v
 
 - [Overview](#overview)
 - [Key Features](#key-features)
+- [New in 1.3.0](#new-in-130)
 - [Downloads & Releases](#downloads--releases)
 - [Testing Playback](#testing-playback)
 - [Cloud Building](#cloud-building-no-local-terminal-needed)
 - [Local Development](#local-development)
+- [Credits and License](#credits-and-license)
 
 ## Overview
 
@@ -42,11 +44,24 @@ HeapSeed leverages sequential piece prioritization and optimized data piping to 
 - **Sequential Piece Prioritization** -- Prioritizes metadata/moov atoms (beginning/end of MP4) followed by sequential blocks for continuous streaming
 - **Zero-Wait Playback** -- The Video.js player reads directly from the WebTorrent stream
 - **More Formats** -- MP4, MKV, WebM, TS, M2TS and FLV, including Dolby AC3 and E-AC3 sound. DTS sound and AVI files are not supported
-- **Direct Downloads** -- Download any web link with pause, resume, retries, speed limits, a schedule and history
+- **Direct Downloads** -- Download files from web links with several connections per file, pause, resume, retries, priorities, speed limits, a schedule and history
+- **Download Tools** -- Search, sort, filter, select several at once, right-click for more actions, and drag in links or `.torrent` files
+- **Dashboard** -- Current torrents and direct downloads, speed, free disk space and recent activity on one page
 - **Batch Downloads** -- Paste or import a list of links, or find numbered files
 - **Backend Buffer Optimization** -- Reduced stuttering and memory overhead during high-bitrate playback
 - **Modern Svelte 5 Front-End** -- Clean, high-contrast dashboard optimized for real-time streaming management
 - **Cross-Platform Setup** -- Windows NSIS Installer, Portable executable, and Linux AppImage/DEB/RPM packages
+
+## New in 1.3.0
+
+- Direct downloads from web links, with up to 64 connections per file (8 by default)
+- Dashboard, Downloads, Batch, History and Settings pages
+- Video.js 10 replaces Plyr, and TS, M2TS, FLV, AC3 and E-AC3 now play
+- Finished torrents appear in the Dashboard and History with direct downloads
+- The window opens sooner: torrents, search and the video player load after it
+- Finished torrents no longer play the completion sound again at every start
+- Fixed a crash when closing the app after running a torrent. The uTP peer protocol is now off, so the few peers that accept only uTP cannot connect
+- Crash details are saved on your computer to help find problems, and are never uploaded
 
 ## Downloads & Releases
 
@@ -60,11 +75,11 @@ HeapSeed leverages sequential piece prioritization and optimized data piping to 
 
 ## Testing Playback
 
-Test the previewing feature using free magnet links or `.torrent` files from the [WebTorrent Free Torrents](https://webtorrent.io/free-torrents) page.
+Test the previewing feature using free magnet links or `.torrent` files from the [WebTorrent Free Torrents](https://webtorrent.io/free-torrents) page. Sintel is a good first choice.
 
 ## Cloud Building (No Local Terminal Needed)
 
-Generate the latest installers automatically using GitHub Actions:
+Generate the latest installers automatically using GitHub Actions. This publishes a public release:
 
 1. Navigate to the **Actions** tab of the repository
 2. Select **Cloud Build & Release** in the left sidebar
@@ -96,6 +111,9 @@ npm start
 # Build Windows installer and portable packages
 npm run build
 
+# Build a Linux AppImage
+npm run build:linux
+
 # Run backend tests with Node and with Electron's bundled Node
 npm test
 npm run test:electron
@@ -115,3 +133,13 @@ manifest, notice, and complete build recipe under `resources/ffmpeg`. Applicatio
 source is licensed under GPL-3.0-only. See
 [the upgrade and codec build notes](docs/electron-and-codecs.md) for rebuilding,
 validation, and dependency audit details.
+
+See [architecture.md](architecture.md) for how the app is put together.
+
+## Credits and License
+
+HeapSeed is licensed under [GPL-3.0-only](LICENSE).
+
+The Dashboard, Downloads and History pages use interface code from
+[N13 Download Manager](https://github.com/SOHAYB-N13/n13-download) by SOHAYB N13, under the MIT License. See
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for this and other included software.

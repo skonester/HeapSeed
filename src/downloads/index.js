@@ -17,17 +17,29 @@ const MAX_IMPORT_BYTES = 10 * 1024 * 1024
 const UPDATE_MS = 500
 
 /**
- * @param {{ userFile, getSettings, sendToWindow, getWindow, addTorrentFile, moveToTrash }} deps
- * `addTorrentFile` receives a downloaded .torrent; `moveToTrash` takes a list of paths.
+ * @param {{ userFile, getSettings, updateSettings, sendToWindow, getWindow, addTorrentFile, moveToTrash, torrentBytes }} deps
+ * `addTorrentFile` receives a downloaded .torrent; `moveToTrash` takes a list of paths;
+ * `torrentBytes` returns what torrents have downloaded since the app started.
  */
-function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTorrentFile, moveToTrash }) {
-    // A session of its own, so the proxy never affects the app window
-    const network = session.fromPartition('persist:http-downloads')
-    // Some servers refuse browsers they do not recognise
-    network.setUserAgent(app.userAgentFallback.replace(/\s(HeapSeed|Electron)\/\S+/gi, ''))
-
+function startDownloads({ userFile, getSettings, updateSettings, sendToWindow, getWindow, addTorrentFile, moveToTrash, torrentBytes }) {
+    const startedAt = Date.now()
     const checkUrl = createCheckUrl(() => ({ block: getSettings().block_private_urls, proxied: Boolean(getSettings().proxy_url) }))
-    const request = createRequest({ session: network, checkUrl })
+    const proxyConfig = () => (getSettings().proxy_url ? { mode: 'fixed_servers', proxyRules: getSettings().proxy_url } : { mode: 'system' })
+
+    // Sessions of their own, so the proxy never affects the app window. Each extra connection for a file has its own one:
+    // Chromium shares a single HTTP/2 connection per server within a session, and opens at most six HTTP/1.1 ones.
+    const lanes = []
+    async function lane(slot) {
+        if (!lanes[slot]) {
+            const network = session.fromPartition(slot ? `http-downloads-${slot}` : 'persist:http-downloads')
+            // Some servers refuse browsers they do not recognise
+            network.setUserAgent(app.userAgentFallback.replace(/\s(HeapSeed|Electron)\/\S+/gi, ''))
+            lanes[slot] = { network, request: createRequest({ session: network, checkUrl }), ready: network.setProxy(proxyConfig()) }
+        }
+        await lanes[slot].ready
+        return lanes[slot]
+    }
+    const request = async (url, { slot = 0, ...options } = {}) => (await lane(slot)).request(url, options)
     const throttle = createLimiter(() => currentLimitKb(getSettings()) * 1024)
 
     let history = readJson(userFile('DownloadHistory.json'), [])
@@ -37,8 +49,16 @@ function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTor
         sendToWindow('history:update', history)
     }
 
+    /** Add a finished torrent. One finished again (more files chosen, or downloaded again) replaces its earlier entry. */
+    function recordTorrent(entry) {
+        history = [{ id: randomUUID(), status: 'completed', error: '', ...entry }, ...history.filter((item) => item.infoHash !== entry.infoHash)]
+            .sort((a, b) => b.finishedAt - a.finishedAt)
+            .slice(0, MAX_HISTORY)
+        saveHistory()
+    }
+
     let updateTimer = null
-    const snapshot = () => ({ tasks: queue.snapshot(), waitingForSchedule: !queueOpen(getSettings()) })
+    const snapshot = () => ({ tasks: queue.snapshot(), waitingForSchedule: !queueOpen(getSettings()), queuePaused: getSettings().queue_paused })
     const sendUpdate = () => {
         updateTimer ??= setTimeout(() => {
             updateTimer = null
@@ -59,8 +79,10 @@ function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTor
             onChange: sendUpdate,
             onTorrent: addTorrentFile,
             onFinish(task) {
-                const { id: taskId, url, name, file, total, category, status, error, finishedAt } = task
-                history = [{ id: randomUUID(), taskId, url, name, file, size: total, category, status, error, finishedAt }, ...history].slice(0, MAX_HISTORY)
+                const { id: taskId, url, name, file, total, received, category, status, error, activeMs, finishedAt } = task
+                history = [{
+                    id: randomUUID(), taskId, url, name, file, dir: file ? path.dirname(file) : task.dir, size: total, received, category, status, error, activeMs, finishedAt
+                }, ...history].slice(0, MAX_HISTORY)
                 saveHistory()
                 const settings = getSettings()
                 if (status === 'completed' && settings.notify_download_done) notify('Download complete', name, () => shell.showItemInFolder(file))
@@ -70,11 +92,13 @@ function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTor
     })
 
     function applySettings(previous = {}) {
-        const { proxy_url: proxy } = getSettings()
-        if (proxy !== previous.proxy_url) {
-            network.setProxy(proxy ? { mode: 'fixed_servers', proxyRules: proxy } : { mode: 'system' })
-                .then(() => network.closeAllConnections())
-                .catch((err) => console.log('[Downloads] Proxy failed:', err?.message || err))
+        if (getSettings().proxy_url !== previous.proxy_url) {
+            for (const entry of lanes) {
+                if (!entry) continue
+                entry.ready = entry.network.setProxy(proxyConfig())
+                    .then(() => entry.network.closeAllConnections())
+                    .catch((err) => console.log('[Downloads] Proxy failed:', err?.message || err))
+            }
         }
         queue.pump()
         sendUpdate()
@@ -87,14 +111,39 @@ function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTor
         for (const value of (Array.isArray(urls) ? urls : [urls]).slice(0, 5000)) {
             const url = typeof value === 'string' ? value.trim() : ''
             if (classify(url) !== 'download') { result.invalid++; continue }
-            if (chosen !== 'rename' && chosen !== 'replace' && queue.findDuplicate(url)) {
+            const existing = queue.findDuplicate(url)
+            // Saved as a file by an earlier version: fetch it again so it starts as a torrent
+            const isSavedTorrent = existing?.status === 'completed' && /\.torrent$/i.test(existing.name)
+            if (chosen !== 'rename' && chosen !== 'replace' && existing && !isSavedTorrent) {
                 if (chosen === 'ask') result.duplicates.push(url)
                 continue
             }
-            await queue.add(url, { replace: chosen === 'replace' })
+            await queue.add(url, { replace: chosen === 'replace' || isSavedTorrent })
             result.added++
         }
         return result
+    }
+
+    function resumeAll() {
+        if (getSettings().queue_paused) updateSettings({ queue_paused: false })
+        queue.resumeAll()
+    }
+
+    async function rename(id, name) {
+        const task = await queue.rename(id, name)
+        const entry = task.status === 'completed' && history.find((item) => item.taskId === id)
+        if (entry) { Object.assign(entry, { name: task.name, file: task.file }); saveHistory() }
+        return task.name
+    }
+
+    /** Figures for the Dashboard. The disk is the one with the download folder; null when it cannot be read. */
+    async function stats() {
+        const disk = await fs.promises.statfs(getSettings().download_path).catch(() => null)
+        return {
+            startedAt,
+            sessionBytes: queue.sessionBytes + torrentBytes(),
+            disk: disk && { free: disk.bavail * disk.bsize, total: disk.blocks * disk.bsize }
+        }
     }
 
     /** The finished file behind a queue task or history entry, if it is still there. */
@@ -112,9 +161,15 @@ function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTor
     handle('downloads:list', snapshot)
     handle('downloads:pause', (id) => queue.pause(id))
     handle('downloads:resume', (id) => queue.resume(id))
-    handle('downloads:move', (id, step) => queue.move(id, step))
+    handle('downloads:start', (id) => queue.start(id))
+    handle('downloads:cancel', (id) => queue.cancel(id))
+    handle('downloads:move', (id, delta) => queue.move(id, delta))
+    handle('downloads:rename', rename)
+    handle('downloads:priority', (id, priority) => queue.setPriority(id, priority))
+    handle('downloads:limit', (id, limit) => queue.setSpeedLimit(id, limit))
+    handle('downloads:stats', stats)
     handle('downloads:pause-all', () => queue.pauseAll())
-    handle('downloads:resume-all', () => queue.resumeAll())
+    handle('downloads:resume-all', resumeAll)
     handle('downloads:clear-finished', () => queue.clearFinished())
     handle('downloads:remove', async (id, trash) => {
         const task = await queue.remove(id)
@@ -162,8 +217,9 @@ function startDownloads({ userFile, getSettings, sendToWindow, getWindow, addTor
     return {
         add,
         applySettings,
+        recordTorrent,
         pauseAll: () => queue.pauseAll(),
-        resumeAll: () => queue.resumeAll(),
+        resumeAll,
         isBusy: () => queue.active.size > 0,
         shutdown: () => { scan?.abort(); return queue.shutdown() }
     }

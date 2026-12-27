@@ -4,7 +4,7 @@ HeapSeed is licensed under GPL-3.0-only. It includes the work below, under the l
 
 ## N13 Download Manager
 
-https://github.com/SOHAYB-N13/n13-download. File-type tables; the design of the Downloads, Batch, History and Settings pages is modelled on it.
+https://github.com/SOHAYB-N13/n13-download. File-type tables, and the interface JavaScript, styles and markup of the Dashboard, Downloads and History pages, adapted (`src/svelte/n13/`). The Batch and Settings pages are modelled on it.
 
 ```text
 MIT License

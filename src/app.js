@@ -1,9 +1,8 @@
-const { app, BrowserWindow, clipboard, Menu, nativeTheme, dialog, ipcMain, Notification, shell } = require('electron')
+const { app, BrowserWindow, clipboard, crashReporter, Menu, nativeTheme, dialog, ipcMain, Notification, shell } = require('electron')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const soundPlay = require('sound-play')
-const axios = require('axios'); // You might need to run: npm install axios
 const { DEFAULT_SETTINGS, mergeSettings, readJson, writeJsonAtomic, limitToRate, uploadRate } = require('./settings')
 const { trashTorrentFiles } = require('./removal')
 const { parseLaunchArgs } = require('./launchArgs')
@@ -11,6 +10,7 @@ const { videoType } = require('./media')
 const { createStreamServer } = require('./streamServer')
 const { startDownloads } = require('./downloads')
 const { classify } = require('./downloads/inputs')
+const { categorize } = require('./downloads/categories')
 const { defaultSelection, normalizeSelection, isPartial, selectionProgress } = require('./selection')
 const { pauseTorrent, resumeTorrent } = require('./pause')
 const tray = require('./tray')
@@ -25,8 +25,24 @@ const build_date = '2026.12.27'
 process.on('unhandledRejection', (reason) => console.log('[System] Swallowed Unhandled Rejection:', reason?.message || reason));
 process.on('uncaughtException', (err) => console.log('[System] Swallowed Uncaught Exception:', err?.message || err));
 
+// Crashes of the window, graphics or main process: dumps stay on this computer, in Crashpad next to crash.log
+crashReporter.start({ uploadToServer: false })
+function logCrash(what, details) {
+    if (details.reason === 'clean-exit') return
+    const line = `${new Date().toISOString()} ${app.getVersion()} ${what} ${JSON.stringify(details)}\n`
+    console.error('[Crash]', line.trim())
+    try { fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'), line) } catch {}
+}
+app.on('render-process-gone', (e, contents, details) => logCrash('window', details))
+app.on('child-process-gone', (e, details) => logCrash(details.type, details))
+
 // Global State Registry
-let webTorrentClient, moveToTrash, autoUpdater, downloads
+let webTorrentClient, downloads
+// Saved torrents are back in the client. Until then History.json must not be written, or they would be lost
+let sessionRestored = false
+let markTorrentsReady
+const torrentsReady = new Promise((resolve) => { markTorrentsReady = resolve })
+let torrentBytes = 0 // downloaded by torrents since the app started
 let mainWindow
 let interval
 let settings
@@ -85,6 +101,13 @@ function openLaunchInputs(inputs) {
     else pendingLaunch.push(...inputs)
 }
 
+const allTorrents = () => webTorrentClient?.torrents || []
+
+/** `glob: false`: names such as "Movie [1080p]" are file names, not patterns. */
+const moveToTrash = async (paths) => (await import('trash')).default(paths, { glob: false })
+
+const getUpdater = () => require('electron-updater').autoUpdater
+
 // Single-instance lock
 if (app.requestSingleInstanceLock()) {
     app.on('second-instance', (e, argv, workingDir, data) => {
@@ -97,26 +120,9 @@ if (app.requestSingleInstanceLock()) {
 
 /**
  * APP INITIALIZATION
- * Uses dynamic ESM imports for WebTorrent (2.x+ compatibility) and trash.
+ * The window opens first. WebTorrent takes longer to load than everything else, so it follows once the page is visible.
  */
-app.whenReady().then(() => Promise.all([import('webtorrent'), import('trash')])).then(([WebTorrent, trash]) => {
-    try {
-        autoUpdater = require('electron-updater').autoUpdater
-    } catch (err) {
-        console.log('[Updater] Disabled:', err?.message || err)
-    }
-
-    // ENGINE INITIALIZATION - optimized DHT/Tracker settings
-    webTorrentClient = new WebTorrent.default({
-        maxConns: 55,
-        dht: true,
-        lsd: true,
-        utp: true
-    })
-    webTorrentClient.on('torrent', onTorrent)
-    webTorrentClient.on('error', onError)
-    moveToTrash = trash.default
-
+app.whenReady().then(() => {
     // Load settings; unknown keys (such as the old custom update check's) are dropped
     settings = mergeSettings(
         { ...DEFAULT_SETTINGS, download_path: path.join(app.getPath('downloads'), 'HeapSeed') },
@@ -130,15 +136,37 @@ app.whenReady().then(() => Promise.all([import('webtorrent'), import('trash')]))
 
     applySettings()
     downloads = startDownloads({
-        userFile, sendToWindow,
-        moveToTrash: (paths) => moveToTrash(paths, { glob: false }),
+        userFile, sendToWindow, moveToTrash, updateSettings,
         getSettings: () => settings,
         getWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
-        addTorrentFile: (buffer) => { addTorrent(buffer); sendToWindow('adding-torrent') }
+        addTorrentFile: (buffer) => { openLaunchInputs([buffer]); sendToWindow('adding-torrent', { fromLink: true }) },
+        torrentBytes: () => torrentBytes
     })
     createAppMenu()
     syncTray()
-    if (!(startHidden && tray.hasTray())) createMainWindow()
+    if (startHidden && tray.hasTray()) return
+    createMainWindow()
+    return new Promise((resolve) => {
+        // Loading WebTorrent blocks this process, and with it the first drawing of the page
+        mainWindow.once('ready-to-show', () => setTimeout(resolve, 50))
+        mainWindow.once('closed', resolve)
+        setTimeout(resolve, 5000)
+    })
+}).then(startTorrents).catch((err) => console.error('[System] Startup failed:', err))
+
+async function startTorrents() {
+    const { default: WebTorrent } = await import('webtorrent')
+    if (isFinishing) return
+
+    webTorrentClient = new WebTorrent({
+        maxConns: 55,
+        dht: true,
+        lsd: true,
+        utp: false // utp-native crashes the whole app when it closes with a torrent running; peers connect over TCP and WebRTC
+    })
+    webTorrentClient.on('torrent', onTorrent)
+    webTorrentClient.on('error', onError)
+    applyThrottle()
 
     // Restore session from History.json
     {
@@ -161,6 +189,11 @@ app.whenReady().then(() => Promise.all([import('webtorrent'), import('trash')]))
                     if (paused) pauseTorrent(torrent)
                 })
                 torrent._heapAutoPaused = entry.autoPaused === true
+                torrent._heapActiveMs = Number(entry.activeMs) || 0
+                torrent._heapRecorded = entry.recorded === true
+                torrent._heapSavedDone = entry.done === true
+                // Finished in a version that did not record torrents, or just before a crash
+                torrent._heapRecordLate = !torrent._heapRecorded && (entry.recorded === undefined || entry.done !== true)
                 // `downloaded` reads 0 until existing data is verified; keep the saved answer meanwhile
                 torrent._heapHasData = entry.hasData !== false
                 if (savedSelection || pickPending) {
@@ -189,11 +222,15 @@ app.whenReady().then(() => Promise.all([import('webtorrent'), import('trash')]))
                 console.log('[History] Skipping saved torrent:', err?.message || err)
             }
         })
+        sessionRestored = true
+        markTorrentsReady()
         const queued = pendingLaunch
         pendingLaunch = []
         queued.forEach((id) => addTorrent(id))
     }
 
+    updateTorrents()
+    setTimeout(updateTorrents, 500) // names and sizes are known once the saved torrents are parsed
     interval = setInterval(updateTorrents, 3000)
 
     // Windows gets the full .torrent + magnet registration from the Settings button;
@@ -202,10 +239,10 @@ app.whenReady().then(() => Promise.all([import('webtorrent'), import('trash')]))
     if (app.isPackaged && app.isDefaultProtocolClient('magnet', ...protocolArgs) === false) {
         app.setAsDefaultProtocolClient('magnet', ...protocolArgs)
     }
-    if (app.isPackaged && autoUpdater && settings['auto_update']) {
-        autoUpdater.checkForUpdatesAndNotify().catch((err) => console.log('[Updater] Check failed:', err?.message || err))
+    if (app.isPackaged && settings['auto_update']) {
+        getUpdater().checkForUpdatesAndNotify().catch((err) => console.log('[Updater] Check failed:', err?.message || err))
     }
-})
+}
 
 app.on('open-url', (e, url) => {
     e.preventDefault()
@@ -440,8 +477,8 @@ ipcMain.handle('settings:pick-folder', async () => {
 })
 
 ipcMain.handle('updates:check', async () => {
-    if (!app.isPackaged || !autoUpdater) return 'Updates can only be checked in the installed app.'
-    const result = await autoUpdater.checkForUpdatesAndNotify()
+    if (!app.isPackaged) return 'Updates can only be checked in the installed app.'
+    const result = await getUpdater().checkForUpdatesAndNotify()
     const version = result?.updateInfo?.version
     return version && result.isUpdateAvailable !== false && version !== app.getVersion()
         ? `Version ${version} is available and is being downloaded.`
@@ -510,6 +547,7 @@ function applySelection(torrent, selected, { persist = true } = {}) {
     else if (last >= 0) torrent.select(0, last)
     // Choosing files that are already on disk completes the torrent quietly
     torrent._heapCompleted = isComplete(torrent)
+    countActiveTime(torrent)
     enforceSeeding(torrent)
     if (persist) persistSession()
 }
@@ -586,8 +624,7 @@ ipcMain.handle('torrent:remove', async (e, infoHashes, options) => {
             root,
             files,
             otherFiles,
-            // glob: false — names such as "Movie [1080p]" are file names, not patterns
-            moveToTrash: (paths) => moveToTrash(paths, { glob: false })
+            moveToTrash
         })
         result.moved += outcome.moved.length
         result.kept += outcome.kept.length
@@ -601,20 +638,20 @@ ipcMain.handle('torrent:remove', async (e, infoHashes, options) => {
  * =========================================================
  */
 
+// .torrent files dropped on the window
+ipcMain.on('open-torrent-files', (e, files) => openLaunchInputs(parseLaunchArgs(['', ...files])))
+
 ipcMain.on('add-torrent', async (e, rawId) => {
     try {
         let torrentId = rawId ? rawId.trim() : '';
-        if (!webTorrentClient || !torrentId) return;
-        const kind = classify(torrentId)
-        if (!kind) {
+        if (!torrentId) return;
+        // Everything sent here is a torrent. Search results often link to one without ".torrent" in the address.
+        if (!classify(torrentId)) {
             sendToWindow('torrent-error', null, 'This is not a link HeapSeed can open.')
             return
         }
-        // The queue hands the file back to the torrent engine if it turns out to be a .torrent
-        if (kind === 'download') {
-            await downloads.add([torrentId], 'skip')
-            return
-        }
+
+        await torrentsReady // a link can be added while the app is still starting
 
         console.log('[IPC] Adding:', torrentId);
         if (mainWindow) mainWindow.webContents.send('adding-torrent');
@@ -623,7 +660,7 @@ ipcMain.on('add-torrent', async (e, rawId) => {
         // If it's a web URL, we download it to a Buffer so WebTorrent doesn't choke
         if (torrentId.startsWith('http')) {
             try {
-                const response = await axios.get(torrentId, { 
+                const response = await require('axios').get(torrentId, { 
                     responseType: 'arraybuffer', 
                     timeout: 15000,
                     maxContentLength: 10 * 1024 * 1024,
@@ -686,10 +723,7 @@ ipcMain.on('add-torrent', async (e, rawId) => {
 });
 /** The largest file, preferring the ones the user chose to download. */
 function streamableFile(torrent) {
-    const chosen = isPartial(torrent._heapSelected)
-        ? torrent.files.filter((f, i) => torrent._heapSelected[i])
-        : torrent.files
-    return chosen.reduce((p, c) => p.length > c.length ? p : c)
+    return chosenFiles(torrent).reduce((p, c) => p.length > c.length ? p : c)
 }
 
 /** Open a video in the computer's default player, for formats HeapSeed cannot play. */
@@ -782,9 +816,7 @@ ipcMain.on('show-torrent-options', (e, torrent, point) => {
 
 ipcMain.on('file-dropped', (e, files) => {
     if (files.length === 0) return
-    for (let f of files) {
-        addTorrent(f)
-    }
+    openLaunchInputs(files)
     sendToWindow('adding-torrent')
 })
 
@@ -815,6 +847,15 @@ ipcMain.on('close:main-window', () => mainWindow.close())
 /**
  * STATE SERIALIZATION & CLEANUP
  */
+/** Let the torrents close their files and connections before quitting, but do not wait for ever. */
+function closeTorrents() {
+    if (!webTorrentClient) return
+    return new Promise((resolve) => {
+        setTimeout(resolve, 5000)
+        webTorrentClient.destroy(() => resolve())
+    })
+}
+
 function finish() {
     if (isFinishing) return
     isFinishing = true
@@ -827,7 +868,7 @@ function finish() {
     // Unfinished downloads close their files first, so they can continue next time
     Promise.resolve(downloads?.shutdown())
         .catch((err) => console.log('[Downloads] Shutdown failed:', err?.message || err))
-        .then(() => webTorrentClient?.destroy())
+        .then(closeTorrents)
         .catch(() => {})
         .then(() => app.quit())
 }
@@ -845,13 +886,17 @@ function serializeTorrent(torrent) {
         infoHash,
         magnetURI,
         paused: torrent.paused,
-        done: isComplete(torrent),
+        // Not checked yet after a restart: keep the saved answers
+        done: isComplete(torrent) || (!torrent.ready && torrent._heapSavedDone === true),
         path: torrent.path || settings['download_path'],
         torrentFileBase64,
         // File choice: null = every file; pickPending = asked but not answered yet
         selected: isPartial(torrent._heapSelected) ? torrent._heapSelected : null,
         pickPending: torrent._heapPickPending === true,
         autoPaused: torrent._heapAutoPaused === true, // paused because seeding is off
+        activeMs: torrent._heapActiveMs || 0,
+        // In the download history. Left out while an older version's torrent still has to be looked at
+        recorded: !torrent.ready && torrent._heapRecordLate ? undefined : torrent._heapRecorded === true,
         hasData: torrent._heapHasData === true || torrent.downloaded > 0 || isComplete(torrent)
     }
 }
@@ -860,7 +905,7 @@ function persistSession() {
     try {
         const torrents = (webTorrentClient?.torrents || []).map(serializeTorrent).filter(Boolean)
         settings['appearance'] = nativeTheme.themeSource
-        writeJsonAtomic(userFile('History.json'), torrents)
+        if (sessionRestored) writeJsonAtomic(userFile('History.json'), torrents)
         writeJsonAtomic(userFile('Settings.json'), settings)
     } catch (err) {
         console.log('[System] Failed to persist session:', err?.message || err)
@@ -953,7 +998,7 @@ function createAppMenu() {
                 {
                     label: 'Delete all inactive transfers',
                     click: () => {
-                        webTorrentClient.torrents.forEach((torrent) => {
+                        allTorrents().forEach((torrent) => {
                             if (torrent.paused || isComplete(torrent)) {
                                 const infoHash = torrent.infoHash;
                                 torrent.destroy(() => notifyTorrentRemoved(infoHash));
@@ -982,7 +1027,7 @@ function createAppOptionsMenu(point) {
         {
             label: 'Delete all inactive transfers',
             click: () => {
-                webTorrentClient.torrents.forEach((torrent) => {
+                allTorrents().forEach((torrent) => {
                     if (torrent.paused || isComplete(torrent)) {
                         torrent.destroy(() => notifyTorrentRemoved(torrent.infoHash))
                     }
@@ -1074,7 +1119,7 @@ function addTorrentFromFile(menuItem, browserWindow, event) {
         filters: [{ name: 'torrent', extensions: ['torrent'] }]
     }).then(({ canceled, filePaths }) => {
         if (canceled || filePaths.length === 0) return
-        addTorrent(filePaths[0])
+        openLaunchInputs([filePaths[0]])
     })
 }
 
@@ -1090,7 +1135,7 @@ function setDownloadFolder(menuItem, browserWindow, event) {
 
 function startAllTransfers(menuItem, browserWindow, event) {
     downloads?.resumeAll()
-    webTorrentClient.torrents.forEach((torrent) => {
+    allTorrents().forEach((torrent) => {
         if (Boolean(torrent.name) === false) return
         if (fs.existsSync(path.join(torrent.path, torrent.name)) === false) {
             restartTorrent(torrent)
@@ -1112,11 +1157,11 @@ function restartTorrent(torrent) {
 
 function stopAllTransfers(menuItem, browserWindow, event) {
     downloads?.pauseAll()
-    webTorrentClient.torrents.forEach((torrent) => pauseTorrent(torrent))
+    allTorrents().forEach((torrent) => pauseTorrent(torrent))
 }
 
 function deleteAllTransfers(menuItem, browserWindow, event) {
-    requestRemove(webTorrentClient.torrents)
+    requestRemove(allTorrents())
 }
 
 function formatRate(bytes) {
@@ -1133,6 +1178,7 @@ function updateTorrents() {
     let activeCount = 0;
 
     for (const torrent of webTorrentClient.torrents) {
+        countActiveTime(torrent)
         if (torrent.paused) continue
         if (!isComplete(torrent)) { anyActiveDownload = true; activeCount++ }
         else anySeeding = true
@@ -1147,7 +1193,8 @@ function updateTorrents() {
     // In the tray there is no window: skip building the list
     if (!mainWindow || mainWindow.isDestroyed()) return
 
-    let torrents = webTorrentClient.torrents.map((torrent) => {
+    // A torrent has no info hash until it is parsed, and the page tells them apart by it
+    let torrents = webTorrentClient.torrents.filter((torrent) => torrent.infoHash).map((torrent) => {
         let type = 'unknown';
         if (torrent.files && torrent.files.length > 0) {
             const exts = torrent.files.map(f => path.extname(f.name).toLowerCase());
@@ -1187,7 +1234,18 @@ function updateTorrents() {
 function onTorrent(torrent) {
     if (torrent._heapWatched) return
     torrent._heapWatched = true
+    // WebTorrent marks files that are already on disk as done right after this event
+    process.nextTick(watchTorrent, torrent)
+}
+
+function watchTorrent(torrent) {
+    if (torrent.destroyed) return
     torrent._heapCompleted = isComplete(torrent)
+    countActiveTime(torrent)
+    if (torrent._heapCompleted && torrent._heapRecordLate) {
+        recordFinished(torrent, lastWritten(torrent))
+        persistSession()
+    }
     enforceSeeding(torrent)
     const check = () => {
         if (torrent.destroyed || torrent._heapCompleted || !isComplete(torrent)) return
@@ -1195,11 +1253,47 @@ function onTorrent(torrent) {
         notifyTorrentDone(torrent)
         enforceSeeding(torrent)
     }
+    torrent.on('download', (bytes) => { if (!torrent._heapCompleted) torrentBytes += bytes })
     torrent.on('done', check)
     torrent.files.forEach((file) => file.on('done', check))
 }
 
+/** Time spent downloading, for the average speed in the history. Called on every update and change of state. */
+function countActiveTime(torrent) {
+    const now = Date.now()
+    // The cap leaves out time the computer was asleep
+    if (torrent._heapTickAt) torrent._heapActiveMs = (torrent._heapActiveMs || 0) + Math.min(now - torrent._heapTickAt, 10000)
+    torrent._heapTickAt = torrent.ready && !torrent.paused && !torrent._heapPickPending && !isComplete(torrent) ? now : 0
+}
+
+const chosenFiles = (torrent) => (isPartial(torrent._heapSelected)
+    ? torrent.files.filter((file, i) => torrent._heapSelected[i])
+    : torrent.files)
+
+/** When the files of a finished torrent were last written, which is when it finished. */
+function lastWritten(torrent) {
+    const times = chosenFiles(torrent).map((file) => {
+        try { return fs.statSync(path.join(torrent.path, file.path)).mtimeMs } catch { return 0 }
+    })
+    return Math.round(Math.max(...times)) || Date.now()
+}
+
+/** Put a finished torrent in the download history, which the Dashboard and History pages show. */
+function recordFinished(torrent, finishedAt = Date.now()) {
+    const mainFile = streamableFile(torrent).name
+    const size = chosenFiles(torrent).reduce((sum, file) => sum + file.length, 0)
+    torrent._heapRecorded = true
+    torrent._heapRecordLate = false
+    downloads.recordTorrent({
+        infoHash: torrent.infoHash, url: torrent.magnetURI, name: torrent.name, mainFile, category: categorize(mainFile),
+        file: path.join(torrent.path, torrent.name), dir: torrent.path, size, received: size,
+        activeMs: Math.round(torrent._heapActiveMs || 0), finishedAt
+    })
+}
+
 function notifyTorrentDone(torrent) {
+    countActiveTime(torrent)
+    recordFinished(torrent)
     let s = settings['on_torrent_done']
     sendToWindow('torrent-done', torrent.infoHash, torrent.length)
     persistSession()

@@ -7,13 +7,15 @@
   import TransfersHub from './components/TransfersHub.svelte';
   import TelemetryHub from './components/TelemetryHub.svelte';
   import AddTorrentModal from './components/AddTorrentModal.svelte';
-  import Player from './components/Player.svelte';
   import DownloadsView from './components/DownloadsView.svelte';
   import BatchView from './components/BatchView.svelte';
   import HistoryView from './components/HistoryView.svelte';
+  import DashboardView from './components/DashboardView.svelte';
+  import N13Host from './components/N13Host.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import DuplicateDialog from './components/DuplicateDialog.svelte';
   import { classify } from '../downloads/inputs.js';
+  import { App as N13 } from './n13/app.js';
   import RemoveDialog from './components/RemoveDialog.svelte';
   import FilePicker from './components/FilePicker.svelte';
 
@@ -21,6 +23,7 @@
   const BYTE_MB = 1048576;
   const BYTE_KB = 1024;
   const MAX_HISTORY_POINTS = 60;
+  const NO_TRANSFERS = 'No active peer connections.';
 
   const categories = [
     { value: 'all', label: 'All' },
@@ -52,14 +55,17 @@
   let showCommandMenu = $state(false);
   let isSearching = $state(false);
   let searchError = $state('');
-  let message = $state('No active peer connections.');
+  let message = $state('Loading your transfers...');
+  let torrentsLoaded = false;
   let selectedInfoHash = $state('');
   let platform = $state('');
   let themeMode = $state('system');
   let isDarkMode = $state(true);
   let videoVisible = $state(false);
   let activeStream = $state.raw(null);
+  let Player = $state.raw(null);
   let downloads = $state.raw({ tasks: [], waitingForSchedule: false });
+  let settings = $state.raw(null);
   let duplicateUrls = $state.raw([]);
   let removeRequest = $state([]);
   let pickQueue = $state([]);
@@ -104,6 +110,27 @@
     downSpeed: transferStats.downSpeed + downloads.tasks.reduce((sum, task) => sum + task.speed, 0)
   });
 
+  N13.connect({
+    showToast, addDownloads, addInputs, openAddModal, setview,
+    addTorrentFiles: (files) => {
+      getApi().openTorrentFiles?.(files);
+      setview('transfers');
+    }
+  });
+  $effect(() => N13.setPage(activeView));
+  $effect(() => N13.setDownloads(downloads));
+  $effect(() => N13.setTorrents(activeTorrents));
+  $effect(() => { if (settings) N13.setSettings(settings); });
+  $effect(() => { if (effectiveTheme) N13.themeChanged(); });
+
+  // Video.js is half of the interface's code, so it is loaded when the player is first opened
+  $effect(() => {
+    if (Player || (activeView !== 'player' && !videoVisible)) return;
+    import('./components/Player.svelte')
+      .then((module) => { Player = module.default; })
+      .catch(() => showToast('The video player could not be loaded.', 'error'));
+  });
+
   function getApi() {
     return window.api || {};
   }
@@ -135,6 +162,7 @@
   function handleShortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     if (duplicateUrls.length || addModalOpen || removeRequest.length || currentPick) return;
+    if (document.querySelector('#modalOverlay.open')) return;
     const key = event.key.toLowerCase();
     if (key === 'k') {
       event.preventDefault();
@@ -498,6 +526,8 @@
     api.onUpdateTorrents?.((torrents) => {
       activeTorrents = Array.isArray(torrents) ? torrents : [];
       if (activeTorrents.length) message = '';
+      else if (!torrentsLoaded) message = NO_TRANSFERS;
+      torrentsLoaded = true;
       if (!activeTorrents.some((torrent) => torrent.infoHash === selectedInfoHash)) {
         selectedInfoHash = activeTorrents[0]?.infoHash || '';
       }
@@ -513,8 +543,12 @@
       }
     });
 
-    api.onAddingTorrent?.(() => {
+    api.onAddingTorrent?.((_event, detail) => {
       message = 'Connecting to peer swarm...';
+      if (detail?.fromLink) {
+        setview('transfers');
+        showToast('That link was a torrent. It is now in Transfers.', 'success');
+      }
     });
 
     api.onOptionsClosed?.(() => {
@@ -551,6 +585,10 @@
 
     api.onDownloads?.((snapshot) => { downloads = snapshot; });
     api.downloads?.list().then((result) => { if (result.ok) downloads = result.value; });
+    api.onHistory?.((entries) => N13.setHistory(entries));
+    api.history?.list().then((result) => { if (result.ok) N13.setHistory(result.value); });
+    api.onSettings?.((next) => { settings = next; });
+    api.getSettings?.().then((result) => { settings = result.settings; });
 
     api.onClipboardLink?.(() => {
       if (!addModalOpen && !duplicateUrls.length && !removeRequest.length && !currentPick) openAddModal();
@@ -658,18 +696,20 @@
       </div>
 
       <div class="view-panel" hidden={activeView !== 'player'}>
-        <Player
-          bind:videoVisible
-          {selectedTorrent}
-          {openTorrent}
-          {activeStream}
-          openExternal={(infoHash) => getApi().openExternal?.(infoHash)}
-          {formatDataSize}
-        />
+        {#if Player}
+          <Player
+            bind:videoVisible
+            {selectedTorrent}
+            {openTorrent}
+            {activeStream}
+            openExternal={(infoHash) => getApi().openExternal?.(infoHash)}
+            {formatDataSize}
+          />
+        {/if}
       </div>
 
       <div class="view-panel" hidden={activeView !== 'downloads'}>
-        <DownloadsView {downloads} {call} {getApi} {openAddModal} {formatDataSize} {openDownloads} />
+        <DownloadsView {settings} {getApi} {openAddModal} {openDownloads} />
       </div>
 
       <div class="view-panel" hidden={activeView !== 'batch'}>
@@ -677,9 +717,11 @@
       </div>
 
       <div class="view-panel" hidden={activeView !== 'history'}>
-        {#if activeView === 'history'}
-          <HistoryView {call} {getApi} {addDownloads} {formatDataSize} />
-        {/if}
+        <HistoryView />
+      </div>
+
+      <div class="view-panel" hidden={activeView !== 'dashboard'}>
+        <DashboardView {setview} />
       </div>
 
       <div class="view-panel" hidden={activeView !== 'settings'}>
@@ -713,5 +755,6 @@
   <DuplicateDialog urls={duplicateUrls} onclose={() => duplicateUrls = []} onchoose={(policy) => { const urls = duplicateUrls; duplicateUrls = []; addDownloads(urls, policy); }} />
   <RemoveDialog torrents={removeRequest} {platform} onclose={closeRemove} {getApi} />
   <FilePicker request={currentPick} onclose={closePick} {getApi} {formatDataSize} />
+  <N13Host />
   <Toast message={toastMessage} type={toastType} visible={!!toastMessage} onclose={() => toastMessage = ''} />
 </div>

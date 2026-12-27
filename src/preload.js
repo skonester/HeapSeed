@@ -1,5 +1,5 @@
 // src/preload.js
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 /** Listen for a message from the app; the returned function stops listening. */
 const listen = (channel) => (cb) => {
@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // --- EXISTING METHODS ---
   addTorrent: (uri) => ipcRenderer.send('add-torrent', uri),
+  openTorrentFiles: (files) => ipcRenderer.send('open-torrent-files', files.map((file) => webUtils.getPathForFile(file))),
   openDownloadsFolder: () => ipcRenderer.send('open-downloads-folder'),
   minimize: () => ipcRenderer.send('minimize:main-window'),
   maximize: () => ipcRenderer.send('maximize:main-window'),
@@ -39,7 +40,7 @@ contextBridge.exposeInMainWorld('api', {
   // --- DIRECT DOWNLOADS ---
   // Every call resolves to { ok, value } or { ok: false, error }
   downloads: Object.fromEntries(
-    ['add', 'list', 'pause', 'resume', 'move', 'pause-all', 'resume-all', 'clear-finished', 'remove', 'open', 'show']
+    ['add', 'list', 'pause', 'resume', 'start', 'cancel', 'move', 'rename', 'priority', 'limit', 'stats', 'pause-all', 'resume-all', 'clear-finished', 'remove', 'open', 'show']
       .map((name) => [name, (...args) => ipcRenderer.invoke(`downloads:${name}`, ...args)])
   ),
   history: Object.fromEntries(

@@ -73,6 +73,13 @@ loads node-datachannel, utp-native, and bufferutil using their real native
 loaders. Run this under both runtimes when upgrading dependencies; if a future
 dependency uses an Electron-specific ABI, revisit this setting.
 
+utp-native still ships as a WebTorrent dependency, but `src/app.js` sets
+`utp: false`. On Windows with utp-native 2.5.3 and uTP on, HeapSeed crashed
+(0xC0000005) each of the three times it exited after running real torrents. The
+first dump had utp-native on the crashing thread's stack; the second did not
+show it clearly. Waiting for WebTorrent to close before quitting did not help. With uTP off it
+closed cleanly both times. Repeat that check before turning uTP on again.
+
 The `ip` override uses the maintained `@webpod/ip` drop-in for bittorrent-tracker.
 The minimatch override upgrades affected versions 7–10 to 11 while preserving
 the different function API expected by older major versions 3 and 5.
