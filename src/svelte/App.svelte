@@ -53,7 +53,7 @@
   let themeMode = $state('system');
   let isDarkMode = $state(true);
   let videoVisible = $state(false);
-  let activeStream = $state({ url: '', mime: '', version: 0 });
+  let activeStream = $state.raw(null);
   let settingsOpen = $state(false);
   let removeRequest = $state([]);
   let pickQueue = $state([]);
@@ -451,9 +451,9 @@
       applyThemeClasses();
     });
 
-    api.onStartPlyrStream?.(({ streamUrl, mimeType }) => {
+    api.onStartStream?.(({ streamUrl, mimeType, infoHash }) => {
       videoVisible = true;
-      activeStream = { url: streamUrl, mime: mimeType, version: activeStream.version + 1 };
+      activeStream = { url: streamUrl, mime: mimeType, infoHash };
       setview('player');
     });
 
@@ -469,6 +469,10 @@
       activeTorrents = activeTorrents.filter((torrent) => torrent.infoHash !== infoHash);
       pickQueue = pickQueue.filter((pick) => pick.infoHash !== infoHash);
       if (selectedInfoHash === infoHash) selectedInfoHash = activeTorrents[0]?.infoHash || '';
+      if (activeStream?.infoHash === infoHash) {
+        videoVisible = false;
+        activeStream = null;
+      }
     });
 
     api.onAddingTorrent?.(() => {
@@ -613,6 +617,7 @@
           {selectedTorrent}
           {openTorrent}
           {activeStream}
+          openExternal={(infoHash) => getApi().openExternal?.(infoHash)}
           {formatDataSize}
         />
       </div>

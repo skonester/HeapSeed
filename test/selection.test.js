@@ -19,6 +19,17 @@ test('a video that is only a sample is still ticked', () => {
     assert.deepStrictEqual(defaultSelection([{ path: 'sample.mp4', length: 1 }, { path: 'x.txt', length: 1 }]), [true, false])
 })
 
+test('transport streams are videos, TypeScript source is not', () => {
+    const source = [{ path: 'app/main.ts', length: 4000 }, { path: 'app/readme.md', length: 1 }]
+    assert.deepStrictEqual(defaultSelection(source), [true, true])
+    assert.deepStrictEqual(defaultSelection([{ path: 'show.ts', length: 1e9 }, { path: 'show.nfo', length: 1 }]), [true, false])
+})
+
+test('Blu-ray discs keep all their files', () => {
+    const files = [{ path: 'Film/BDMV/STREAM/00001.m2ts', length: 3e10 }, { path: 'Film/BDMV/index.bdmv', length: 200 }]
+    assert.deepStrictEqual(defaultSelection(files), [true, true])
+})
+
 test('normalizeSelection rejects wrong sizes and empty choices', () => {
     assert.deepStrictEqual(normalizeSelection([true, 1, false], 3), [true, false, false])
     assert.strictEqual(normalizeSelection([false, false], 2), null)

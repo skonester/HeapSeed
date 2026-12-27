@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('api', {
   showAppOptions: (coords) => ipcRenderer.send('show-app-options', coords),
   showTorrentOptions: (torrentData, coords) => ipcRenderer.send('show-torrent-options', torrentData, coords),
   openTorrent: (torrentData) => ipcRenderer.send('open-torrent', torrentData),
+  openExternal: (infoHash) => ipcRenderer.invoke('video:open-external', infoHash),
   setAppearance: (appearance) => ipcRenderer.send('set-appearance', appearance),
 
   // --- SETTINGS ---
@@ -32,7 +33,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // --- EVENT LISTENERS ---
   onPlatform: (cb) => ipcRenderer.on('platform', (e, osPlatform, isDarkMode, appearance) => cb({ osPlatform, isDarkMode, appearance })),
-  onStartPlyrStream: (cb) => ipcRenderer.on('start-plyr-stream', (e, streamUrl, mimeType) => cb({ streamUrl, mimeType })),
+  onStartStream: (cb) => ipcRenderer.on('start-stream', (e, stream) => cb(stream)),
   onUpdateTorrents: (cb) => ipcRenderer.on('update-torrents', (e, data) => cb(data)),
   onRemoveTorrent: (cb) => ipcRenderer.on('remove-torrent', (e, infoHash) => cb(infoHash)),
   onAddingTorrent: (cb) => ipcRenderer.on('adding-torrent', cb),

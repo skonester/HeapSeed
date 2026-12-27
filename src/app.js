@@ -3,11 +3,12 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const soundPlay = require('sound-play')
-const http = require('http') // Native HTTP module added here
 const axios = require('axios'); // You might need to run: npm install axios
 const { DEFAULT_SETTINGS, mergeSettings, readJson, writeJsonAtomic, limitToRate, uploadRate } = require('./settings')
 const { trashTorrentFiles } = require('./removal')
 const { parseLaunchArgs } = require('./launchArgs')
+const { videoType } = require('./media')
+const { createStreamServer } = require('./streamServer')
 const { defaultSelection, normalizeSelection, isPartial, selectionProgress } = require('./selection')
 const { pauseTorrent, resumeTorrent } = require('./pause')
 const tray = require('./tray')
@@ -633,6 +634,24 @@ ipcMain.on('add-torrent', async (e, rawId) => {
         console.error('[IPC Failure] add-torrent:', err.message);
     }
 });
+/** The largest file, preferring the ones the user chose to download. */
+function streamableFile(torrent) {
+    const chosen = isPartial(torrent._heapSelected)
+        ? torrent.files.filter((f, i) => torrent._heapSelected[i])
+        : torrent.files
+    return chosen.reduce((p, c) => p.length > c.length ? p : c)
+}
+
+/** Open a video in the computer's default player, for formats HeapSeed cannot play. */
+ipcMain.handle('video:open-external', async (e, infoHash) => {
+    const torrent = isInfoHash(infoHash) ? await webTorrentClient.get(infoHash) : null
+    const file = torrent?.files?.length ? streamableFile(torrent) : null
+    if (!file || !videoType(file)) return { error: 'This video is no longer in your transfers.' }
+    if (!(file.progress >= 1)) return { error: 'This video can be opened in another app once it has finished downloading.' }
+    const error = await shell.openPath(path.join(torrent.path, file.path))
+    return error ? { error } : {}
+})
+
 ipcMain.on('open-torrent', async (e, frontendData) => {
     try {
         const { magnetURI, url: fallbackUrl, infoHash } = frontendData;
@@ -657,75 +676,37 @@ ipcMain.on('open-torrent', async (e, frontendData) => {
                 return;
             }
             
-            // Prefer the files the user chose to download
-            const chosen = isPartial(activeTorrent._heapSelected)
-                ? activeTorrent.files.filter((f, i) => activeTorrent._heapSelected[i])
-                : activeTorrent.files;
-            const videoFile = chosen.reduce((p, c) => p.length > c.length ? p : c);
-            
-            const ext = path.extname(videoFile.name).toLowerCase();
-            const isVideo = ['.mp4','.mkv','.avi','.webm','.mov'].includes(ext);
-            
-            if (!isVideo) {
+            const videoFile = streamableFile(activeTorrent);
+            const mime = videoType(videoFile);
+
+            if (!mime) {
                 shell.showItemInFolder(path.join(activeTorrent.path, videoFile.path));
                 return;
             }
-            
-            let mime = 'video/mp4';
-            if (ext === '.mkv') mime = 'video/x-matroska';
-            if (ext === '.webm') mime = 'video/webm';
 
-            if (!activeTorrent.server) {
-                activeTorrent.server = http.createServer((req, res) => {
-                    res.setHeader('Access-Control-Allow-Origin', '*');
-                    res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Range');
-                    
-                    const range = req.headers.range;
-                    
-                    if (!range) {
-                        res.writeHead(200, {
-                            'Content-Length': videoFile.length,
-                            'Content-Type': mime
-                        });
-                        videoFile.createReadStream().pipe(res);
-                        return;
-                    }
+            const startStream = () => {
+                const streamUrl = `http://localhost:${activeTorrent.server.address().port}/`;
+                sendToWindow('start-stream', { streamUrl, mimeType: mime, infoHash: activeTorrent.infoHash });
+            };
 
-                    const parts = range.replace(/bytes=/, '').split('-');
-                    const start = parseInt(parts[0], 10);
-                    const end = parts[1] ? parseInt(parts[1], 10) : videoFile.length - 1;
-                    const chunksize = (end - start) + 1;
-
-                    res.writeHead(206, {
-                        'Content-Range': `bytes ${start}-${end}/${videoFile.length}`,
-                        'Accept-Ranges': 'bytes',
-                        'Content-Length': chunksize,
-                        'Content-Type': mime
-                    });
-                    
-                    videoFile.createReadStream({ start, end }).pipe(res);
-                });
-
-                // Intercept the torrent's destroy method to shut down the server safely
-                const originalDestroy = activeTorrent.destroy;
-                activeTorrent.destroy = function() {
-                    if (activeTorrent.server) {
-                        activeTorrent.server.close(() => console.log('[Streaming] Server safely closed.'));
-                        activeTorrent.server = null;
-                    }
-                    originalDestroy.apply(this, arguments);
-                };
-
-                activeTorrent.server.listen(0, () => {
-                    const port = activeTorrent.server.address().port;
-                    const streamUrl = `http://localhost:${port}/`;
-                    console.log('[Streaming] LIVE:', streamUrl);
-                    mainWindow.webContents.send('start-plyr-stream', streamUrl, mime);
-                });
-            } else {
-                const port = activeTorrent.server.address().port;
-                mainWindow.webContents.send('start-plyr-stream', `http://localhost:${port}/`, mime);
+            if (activeTorrent.server) {
+                if (activeTorrent.server.listening) startStream();
+                return;
             }
+
+            const server = activeTorrent.server = createStreamServer(videoFile, mime);
+
+            // Intercept the torrent's destroy method to shut down the server safely
+            const originalDestroy = activeTorrent.destroy;
+            activeTorrent.destroy = function() {
+                activeTorrent.server = null;
+                server.close();
+                server.closeAllConnections();
+                originalDestroy.apply(this, arguments);
+            };
+
+            // 'localhost' keeps the stream off the local network
+            server.listen(0, 'localhost', startStream);
         };
 
         if (activeTorrent.ready) {
@@ -1117,7 +1098,7 @@ function updateTorrents() {
         let type = 'unknown';
         if (torrent.files && torrent.files.length > 0) {
             const exts = torrent.files.map(f => path.extname(f.name).toLowerCase());
-            if (exts.some(e => ['.mp4','.mkv','.avi','.webm','.mov'].includes(e))) type = 'video';
+            if (torrent.files.some(videoType)) type = 'video';
             else if (exts.some(e => ['.exe','.iso','.dmg','.appimage','.msi'].includes(e))) type = 'program';
             else if (exts.some(e => ['.mp3','.flac','.wav','.m4a'].includes(e))) type = 'audio';
             else if (exts.some(e => ['.zip','.rar','.7z','.tar','.gz'].includes(e))) type = 'archive';

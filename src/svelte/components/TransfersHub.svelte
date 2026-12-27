@@ -176,7 +176,7 @@
             {@const progress = Math.max(0, Math.min(1, Number(torrent.progress) || 0))}
             {@const tone = torrentTone(torrent)}
             {@const isCurrent = selectedInfoHash === torrent.infoHash}
-            {@const isVideo = torrent.fileType === 'video' || (!torrent.fileType && (torrent.name || '').match(/\.(mp4|mkv|avi|webm)$/i))}
+            {@const isVideo = torrent.fileType === 'video'}
             
             <div 
               class="transfer-card card-glow-hover animate-slide-up"

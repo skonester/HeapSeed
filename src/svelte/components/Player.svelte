@@ -1,85 +1,84 @@
 <script>
-  import { onDestroy, tick } from 'svelte';
-  import Plyr from 'plyr';
-  import rawSprite from '../../assets/plyr.svg?raw';
-  import placeholderVideo from '../../assets/player-placeholder.mp4?url';
-
-  const playerSprite = rawSprite.slice(rawSprite.indexOf('<svg'));
+  import '@videojs/html/video/player';
+  import '@videojs/html/video/skin';
+  import { startPlayback } from '../player/playback.js';
 
   let {
     videoVisible = $bindable(false),
     selectedTorrent = null,
     openTorrent = () => {},
-    activeStream = { url: '', mime: '', version: 0 },
+    openExternal = () => {},
+    activeStream = null,
     formatDataSize = (n) => `${n} B`
   } = $props();
 
-  let playerEl = $state();
-  let player = null;
-  let showStatsHud = $state(true);
+  const VOLUME_KEY = 'heapseed-volume';
 
-  function startStream(streamUrl, mimeType) {
-    if (!streamUrl || !playerEl) return;
-    
-    player ||= new Plyr(playerEl, {
-      // Keep player initialization offline and within the app's security policy.
-      loadSprite: false,
-      iconUrl: '',
-      blankVideo: placeholderVideo,
-      controls: [
-        'play-large',
-        'play',
-        'progress',
-        'current-time',
-        'duration',
-        'mute',
-        'volume',
-        'captions',
-        'settings',
-        'pip',
-        'airplay',
-        'fullscreen'
-      ],
-      settings: ['quality', 'speed'],
-      tooltips: { controls: true, seek: true },
-      displayDuration: true,
-      keyboard: { focused: true, global: false }
-    });
-    
-    player.source = { 
-      type: 'video', 
-      sources: [{ src: streamUrl, type: mimeType || 'video/mp4' }] 
-    };
-    
-    player.play().catch(() => {});
-  }
+  let videoEl = $state();
+  let showStatsHud = $state(true);
+  let problem = $state(null);
+  let externalError = $state('');
 
   $effect(() => {
-    if (activeStream && activeStream.url && videoVisible) {
-      tick().then(() => {
-        startStream(activeStream.url, activeStream.mime);
-      });
-    }
+    if (!videoEl || !activeStream) return;
+    problem = null;
+    externalError = '';
+    return startPlayback(videoEl, activeStream, (next) => {
+      problem = next;
+      if (next.blocking && document.fullscreenElement) document.exitFullscreen();
+    });
   });
 
-  onDestroy(() => {
-    if (player) {
-      player.destroy();
-      player = null;
-    }
+  // Remember the volume between sessions
+  $effect(() => {
+    if (!videoEl) return;
+    try {
+      const { volume, muted } = JSON.parse(localStorage.getItem(VOLUME_KEY)) || {};
+      if (volume >= 0 && volume <= 1) videoEl.volume = volume;
+      videoEl.muted = muted === true;
+    } catch {}
   });
+
+  function saveVolume() {
+    try {
+      localStorage.setItem(VOLUME_KEY, JSON.stringify({ volume: videoEl.volume, muted: videoEl.muted }));
+    } catch {}
+  }
+
+  async function openInDefaultPlayer() {
+    const result = await openExternal(activeStream.infoHash);
+    externalError = result?.error || '';
+    if (!externalError) videoEl?.pause();
+  }
 </script>
 
-<div hidden aria-hidden="true">{@html playerSprite}</div>
 <div class="cinema-theater glass-panel" class:is-active={videoVisible}>
   {#if videoVisible}
     <div class="theater-screen animate-fade-in">
       <!-- Ambient Glow Backdrop -->
       <div class="ambient-glow"></div>
 
-      <!-- Video Element -->
-      <!-- svelte-ignore element_invalid_self_closing_tag -->
-      <video bind:this={playerEl} id="player" playsinline controls crossorigin="anonymous"></video>
+      <video-player>
+        <video-skin>
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video bind:this={videoEl} onvolumechange={saveVolume} playsinline crossorigin="anonymous"></video>
+        </video-skin>
+      </video-player>
+
+      {#if problem}
+        <div class="player-problem" class:is-blocking={problem.blocking} role="alert">
+          <strong>{problem.title}</strong>
+          <p>{externalError || problem.text}</p>
+          <div class="problem-actions">
+            {#if problem.external}
+              <button type="button" class="problem-btn" onclick={openInDefaultPlayer}>Open in default player</button>
+            {/if}
+            {#if !problem.blocking}
+              <button type="button" class="problem-btn" onclick={() => problem = null}>Dismiss</button>
+            {/if}
+          </div>
+        </div>
+      {/if}
 
       <!-- Live Streaming HUD Overlay -->
       {#if showStatsHud && selectedTorrent}
@@ -120,10 +119,10 @@
       <div class="theater-prompt">
         <span class="prompt-badge">CINEMA STREAMING ENGINE</span>
         <h2 class="prompt-title">
-          {selectedTorrent ? `Ready to Stream “${selectedTorrent.name}”` : 'Real-Time MP4 Streaming Theater'}
+          {selectedTorrent ? `Ready to Stream “${selectedTorrent.name}”` : 'Real-Time Video Streaming Theater'}
         </h2>
         <p class="prompt-desc">
-          HeapSeed prioritizes MP4 metadata and sequential blocks so you can watch movies immediately without waiting for the full download to complete.
+          HeapSeed fetches the part you are watching first, so you can start before the download has finished.
         </p>
 
         {#if selectedTorrent}
@@ -178,12 +177,82 @@
     z-index: 1;
   }
 
-  video {
+  video-player,
+  video-skin {
+    display: block;
     width: 100%;
     height: 100%;
-    object-fit: contain;
+  }
+
+  video-player {
     position: relative;
     z-index: 2;
+    --media-accent-color: var(--accent);
+    --media-border-radius: 0;
+  }
+
+  .player-problem {
+    position: absolute;
+    bottom: 84px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(460px, calc(100% - 40px));
+    padding: 14px 18px;
+    background: rgba(14, 18, 27, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
+    color: #fff;
+    font-size: 13px;
+    line-height: 1.45;
+    text-align: center;
+    z-index: 11;
+  }
+
+  .player-problem p {
+    margin: 4px 0 10px;
+    color: rgba(255, 255, 255, 0.78);
+  }
+
+  .player-problem.is-blocking {
+    inset: 0;
+    transform: none;
+    width: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    background: #0b0e14;
+    border: none;
+    border-radius: 0;
+  }
+
+  .is-blocking strong {
+    font-size: 17px;
+  }
+
+  .is-blocking p {
+    max-width: 440px;
+  }
+
+  .problem-actions {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .problem-btn {
+    padding: 7px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .problem-btn:hover {
+    background: rgba(255, 255, 255, 0.2);
   }
 
   /* HUD Overlay */
